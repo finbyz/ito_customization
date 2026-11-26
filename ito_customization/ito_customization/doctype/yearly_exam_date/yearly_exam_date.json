@@ -43,7 +43,8 @@
    "in_list_view": 1,
    "label": "Academic Year",
    "options": "School Academic Year",
-   "reqd": 1
+   "reqd": 1,
+   "in_standard_filter": 1
   },
   {
    "fieldname": "posting_date",
@@ -78,14 +79,16 @@
    "default": "0",
    "fieldname": "is_little_champ",
    "fieldtype": "Check",
-   "label": "Is Little Champ"
+   "label": "Is Little Champ",
+   "in_list_view": 1,
+   "in_standard_filter": 1
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "is_submittable": 1,
  "links": [],
- "modified": "2026-09-02 17:03:32.046683",
+ "modified": "2026-11-26 16:00:00",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "Yearly Exam Date",
@@ -110,5 +113,6 @@
  "rows_threshold_for_grid_search": 20,
  "sort_field": "creation",
  "sort_order": "DESC",
- "states": []
+ "states": [],
+ "search_fields": "academic_year"
 }

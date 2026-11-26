@@ -20,13 +20,15 @@
    "default": "0",
    "fieldname": "little_champ",
    "fieldtype": "Check",
-   "label": "Little Champ"
+   "label": "Little Champ",
+   "in_list_view": 1,
+   "in_standard_filter": 1
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-06-10 11:32:08.404044",
+ "modified": "2026-11-26 16:00:00",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "Class",

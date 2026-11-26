@@ -30,13 +30,16 @@
    "fieldtype": "Link",
    "in_standard_filter": 1,
    "label": "Customer",
-   "options": "Customer"
+   "options": "Customer",
+   "in_list_view": 1
   },
   {
    "fieldname": "academic_year",
    "fieldtype": "Link",
    "label": "Academic Year",
-   "options": "School Academic Year"
+   "options": "School Academic Year",
+   "in_list_view": 1,
+   "in_standard_filter": 1
   },
   {
    "fieldname": "student_list",
@@ -92,7 +95,9 @@
    "default": "0",
    "fieldname": "is_submitted",
    "fieldtype": "Check",
-   "label": "Is Submitted"
+   "label": "Is Submitted",
+   "in_list_view": 1,
+   "in_standard_filter": 1
   },
   {
    "fetch_from": "customer.customer_name",
@@ -120,7 +125,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-09-10 18:00:37.571312",
+ "modified": "2026-11-26 16:00:00",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "Bulk Student List",
@@ -144,5 +149,7 @@
  "rows_threshold_for_grid_search": 20,
  "sort_field": "creation",
  "sort_order": "DESC",
- "states": []
+ "states": [],
+ "title_field": "name1",
+ "search_fields": "name1,academic_year"
 }

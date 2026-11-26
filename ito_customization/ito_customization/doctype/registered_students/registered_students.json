@@ -71,8 +71,6 @@
   {
    "fieldname": "student_name",
    "fieldtype": "Data",
-   "in_list_view": 1,
-   "in_standard_filter": 1,
    "label": "Student Name"
   },
   {
@@ -136,7 +134,8 @@
    "fieldtype": "Link",
    "in_standard_filter": 1,
    "label": "Academic Year",
-   "options": "School Academic Year"
+   "options": "School Academic Year",
+   "in_list_view": 1
   },
   {
    "fieldname": "parent_name",
@@ -168,7 +167,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-11-06 16:30:02.121624",
+ "modified": "2026-11-26 16:00:00",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "Registered Students",
@@ -191,5 +190,8 @@
  "rows_threshold_for_grid_search": 20,
  "sort_field": "creation",
  "sort_order": "DESC",
- "states": []
+ "states": [],
+ "title_field": "student_name",
+ "show_title_field_in_link": 1,
+ "search_fields": "student_name,roll_no,serial_number"
 }

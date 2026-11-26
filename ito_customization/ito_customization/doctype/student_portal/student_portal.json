@@ -34,12 +34,14 @@
    "fieldtype": "Link",
    "in_standard_filter": 1,
    "label": "School Name",
-   "options": "Customer"
+   "options": "Customer",
+   "in_list_view": 1
   },
   {
    "fieldname": "school_code",
    "fieldtype": "Data",
-   "label": "School Code"
+   "label": "School Code",
+   "in_list_view": 1
   },
   {
    "fieldname": "student_details_section",
@@ -49,7 +51,6 @@
   {
    "fieldname": "student_full_name",
    "fieldtype": "Data",
-   "in_standard_filter": 1,
    "label": "Student Full Name"
   },
   {
@@ -63,7 +64,8 @@
    "fieldtype": "Link",
    "in_standard_filter": 1,
    "label": "Class",
-   "options": "Class"
+   "options": "Class",
+   "in_list_view": 1
   },
   {
    "fieldname": "column_break_qdvq",
@@ -77,7 +79,8 @@
   {
    "fieldname": "mobile_number",
    "fieldtype": "Data",
-   "label": "Mobile Number"
+   "label": "Mobile Number",
+   "in_list_view": 1
   },
   {
    "fetch_from": "school_name.customer_name",
@@ -111,7 +114,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-09-12 11:05:14.193685",
+ "modified": "2026-11-26 16:00:00",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "Student Portal",
@@ -135,5 +138,7 @@
  "rows_threshold_for_grid_search": 20,
  "sort_field": "creation",
  "sort_order": "DESC",
- "states": []
+ "states": [],
+ "title_field": "student_full_name",
+ "search_fields": "student_full_name,school_code,mobile_number"
 }

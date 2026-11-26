@@ -42,7 +42,8 @@
    "fieldtype": "Link",
    "in_standard_filter": 1,
    "label": "Customer",
-   "options": "Customer"
+   "options": "Customer",
+   "in_list_view": 1
   },
   {
    "fieldname": "section_break_lprx",
@@ -58,13 +59,17 @@
    "default": "0",
    "fieldname": "is_little_champ",
    "fieldtype": "Check",
-   "label": "Is Little Champ"
+   "label": "Is Little Champ",
+   "in_list_view": 1,
+   "in_standard_filter": 1
   },
   {
    "default": "0",
    "fieldname": "is_wof",
    "fieldtype": "Check",
-   "label": "Is WOF Olympiad"
+   "label": "Is WOF Olympiad",
+   "in_list_view": 1,
+   "in_standard_filter": 1
   },
   {
    "fetch_from": "customer.customer_name",
@@ -76,7 +81,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-09-04 16:43:41.243741",
+ "modified": "2026-11-26 16:00:00",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "Exams Summary",
@@ -100,5 +105,7 @@
  "rows_threshold_for_grid_search": 20,
  "sort_field": "creation",
  "sort_order": "DESC",
- "states": []
+ "states": [],
+ "title_field": "customer_name",
+ "search_fields": "customer_name,exam_detail"
 }

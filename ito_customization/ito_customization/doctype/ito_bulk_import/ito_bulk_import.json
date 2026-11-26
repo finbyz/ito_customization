@@ -38,7 +38,8 @@
    "options": "Yearly Exam Date",
    "reqd": 1,
    "in_list_view": 1,
-   "description": "The submitted ITO exam schedule the enrollment counts and slot dates belong to."
+   "description": "The submitted ITO exam schedule the enrollment counts and slot dates belong to.",
+   "in_standard_filter": 1
   },
   {
    "fieldname": "academic_year",
@@ -54,7 +55,8 @@
    "fieldtype": "Link",
    "label": "Only This School",
    "options": "Customer",
-   "description": "Leave empty to import every school in the file. Set to import only this school's row."
+   "description": "Leave empty to import every school in the file. Set to import only this school's row.",
+   "in_list_view": 1
   },
   {
    "fieldname": "column_break_1",
@@ -132,7 +134,7 @@
   }
  ],
  "links": [],
- "modified": "2026-11-26 10:00:00",
+ "modified": "2026-11-26 16:00:00",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "ITO Bulk Import",

@@ -23,7 +23,8 @@
    "fieldname": "little_champ",
    "fieldtype": "Check",
    "in_list_view": 1,
-   "label": "Little Champ"
+   "label": "Little Champ",
+   "in_standard_filter": 1
   },
   {
    "depends_on": "eval:doc.little_champ == 0",
@@ -69,13 +70,14 @@
    "fieldname": "abbr",
    "fieldtype": "Data",
    "label": "Abbr",
-   "reqd": 1
+   "reqd": 1,
+   "in_list_view": 1
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-09-28 10:54:22.549307",
+ "modified": "2026-11-26 16:00:00",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "School Subject",
@@ -99,5 +101,6 @@
  "rows_threshold_for_grid_search": 20,
  "sort_field": "creation",
  "sort_order": "DESC",
- "states": []
+ "states": [],
+ "search_fields": "abbr"
 }

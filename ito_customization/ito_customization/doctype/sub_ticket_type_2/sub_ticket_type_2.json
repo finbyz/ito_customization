@@ -14,7 +14,6 @@
   {
    "fieldname": "name1",
    "fieldtype": "Data",
-   "in_list_view": 1,
    "label": "Name",
    "reqd": 1,
    "unique": 1
@@ -23,13 +22,15 @@
    "fieldname": "sub_ticket_type_1",
    "fieldtype": "Link",
    "label": "Sub Ticket Type 1",
-   "options": "Sub Ticket Type 1"
+   "options": "Sub Ticket Type 1",
+   "in_list_view": 1,
+   "in_standard_filter": 1
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-10-07 16:45:56.328346",
+ "modified": "2026-11-26 16:00:00",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "Sub Ticket Type 2",

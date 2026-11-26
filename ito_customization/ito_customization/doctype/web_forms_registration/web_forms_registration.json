@@ -44,7 +44,7 @@
    "label": "Event",
    "options": "ITO Event",
    "in_standard_filter": 1,
-   "in_list_view": 0,
+   "in_list_view": 1,
    "description": "Filled in with the Active event when the registration is created."
   },
   {
@@ -70,7 +70,8 @@
    "fieldname": "school_name",
    "fieldtype": "Data",
    "label": "School Name",
-   "options": "Customer"
+   "options": "Customer",
+   "in_list_view": 1
   },
   {
    "fieldname": "school_code",
@@ -142,7 +143,9 @@
    "fieldname": "status",
    "fieldtype": "Select",
    "label": "Status",
-   "options": "\nApprove\nReject"
+   "options": "\nApprove\nReject",
+   "in_list_view": 1,
+   "in_standard_filter": 1
   },
   {
    "default": "0",
@@ -215,7 +218,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-11-18 17:00:00.000000",
+ "modified": "2026-11-26 16:00:00",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "Web Forms Registration",
@@ -240,5 +243,7 @@
  "sort_field": "creation",
  "sort_order": "DESC",
  "states": [],
- "track_changes": 1
+ "track_changes": 1,
+ "title_field": "full_name",
+ "search_fields": "full_name,school_code,mobile_number"
 }

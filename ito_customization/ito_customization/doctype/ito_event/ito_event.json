@@ -4,7 +4,7 @@
  "doctype": "DocType",
  "engine": "InnoDB",
  "links": [],
- "modified": "2026-11-18 12:00:00.000000",
+ "modified": "2026-11-26 16:00:00",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "owner": "Administrator",
@@ -66,8 +66,7 @@
    "fieldtype": "Data",
    "label": "Event Name",
    "reqd": 1,
-   "unique": 1,
-   "in_list_view": 1
+   "unique": 1
   },
   {
    "fieldname": "organiser_name",
@@ -123,7 +122,8 @@
    "fieldname": "venue_name",
    "fieldtype": "Data",
    "label": "Venue Name",
-   "reqd": 1
+   "reqd": 1,
+   "in_list_view": 1
   },
   {
    "fieldname": "venue_address",

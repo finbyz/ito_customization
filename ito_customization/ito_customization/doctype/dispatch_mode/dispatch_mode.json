@@ -13,13 +13,14 @@
    "fieldname": "dispatch_mode",
    "fieldtype": "Data",
    "label": "Dispatch Mode ",
-   "unique": 1
+   "unique": 1,
+   "in_list_view": 1
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-07-24 16:23:39.925383",
+ "modified": "2026-11-26 16:00:00",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "Dispatch Mode",

@@ -18,7 +18,9 @@
    "fieldname": "teacher",
    "fieldtype": "Link",
    "label": "Teacher",
-   "options": "Teacher"
+   "options": "Teacher",
+   "in_list_view": 1,
+   "in_standard_filter": 1
   },
   {
    "fetch_from": "teacher.name1",
@@ -30,13 +32,15 @@
    "fetch_from": "teacher.subject",
    "fieldname": "subject",
    "fieldtype": "Data",
-   "label": "Subject"
+   "label": "Subject",
+   "in_list_view": 1
   },
   {
    "fetch_from": "teacher.phone_number",
    "fieldname": "phone",
    "fieldtype": "Phone",
-   "label": "Phone"
+   "label": "Phone",
+   "in_list_view": 1
   },
   {
    "fetch_from": "teacher.profile_image",
@@ -49,7 +53,8 @@
    "fieldname": "email",
    "fieldtype": "Data",
    "label": "Email",
-   "options": "Email"
+   "options": "Email",
+   "in_list_view": 1
   },
   {
    "fieldname": "column_break_trgu",
@@ -59,7 +64,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-05-22 17:06:09.854244",
+ "modified": "2026-11-26 16:00:00",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "School Teacher Detail",
@@ -82,5 +87,8 @@
  "rows_threshold_for_grid_search": 20,
  "sort_field": "creation",
  "sort_order": "DESC",
- "states": []
+ "states": [],
+ "title_field": "teacher_name",
+ "show_title_field_in_link": 1,
+ "search_fields": "teacher_name,subject"
 }

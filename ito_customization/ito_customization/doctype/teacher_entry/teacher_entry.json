@@ -33,7 +33,8 @@
    "fieldtype": "Link",
    "in_standard_filter": 1,
    "label": "Coordinator Name",
-   "options": "Teacher"
+   "options": "Teacher",
+   "in_list_view": 1
   },
   {
    "fieldname": "city",
@@ -76,7 +77,8 @@
   {
    "fieldname": "mobile",
    "fieldtype": "Data",
-   "label": "Mobile"
+   "label": "Mobile",
+   "in_list_view": 1
   },
   {
    "fetch_from": "coordinator_name.email_id",
@@ -102,7 +104,8 @@
   {
    "fieldname": "no_of_students",
    "fieldtype": "Int",
-   "label": "No of Students"
+   "label": "No of Students",
+   "in_list_view": 1
   },
   {
    "fieldname": "column_break_dwic",
@@ -113,7 +116,8 @@
    "fieldtype": "Link",
    "in_standard_filter": 1,
    "label": "Customer ",
-   "options": "Customer"
+   "options": "Customer",
+   "in_list_view": 1
   },
   {
    "fieldname": "section_break_wgwv",
@@ -129,13 +133,14 @@
    "default": "0",
    "fieldname": "is_submitted",
    "fieldtype": "Check",
-   "label": "Is submitted"
+   "label": "Is submitted",
+   "in_list_view": 1
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-09-04 16:46:31.277516",
+ "modified": "2026-11-26 16:00:00",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "Teacher Entry",
@@ -159,5 +164,7 @@
  "rows_threshold_for_grid_search": 20,
  "sort_field": "creation",
  "sort_order": "DESC",
- "states": []
+ "states": [],
+ "title_field": "customer_name",
+ "search_fields": "customer_name,mobile"
 }

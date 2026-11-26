@@ -18,7 +18,8 @@
    "fieldtype": "Link",
    "in_standard_filter": 1,
    "label": "Customer",
-   "options": "Customer"
+   "options": "Customer",
+   "in_list_view": 1
   },
   {
    "fieldname": "entry_matrix",
@@ -36,13 +37,15 @@
    "default": "0",
    "fieldname": "is_submitted",
    "fieldtype": "Check",
-   "label": "Is Submitted"
+   "label": "Is Submitted",
+   "in_list_view": 1,
+   "in_standard_filter": 1
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-09-04 16:48:10.349803",
+ "modified": "2026-11-26 16:00:00",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "Competition Entry Matrix",
@@ -66,5 +69,7 @@
  "rows_threshold_for_grid_search": 20,
  "sort_field": "creation",
  "sort_order": "DESC",
- "states": []
+ "states": [],
+ "title_field": "customer_name",
+ "search_fields": "customer_name"
 }

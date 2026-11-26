@@ -26,7 +26,8 @@
    "fieldtype": "Link",
    "in_standard_filter": 1,
    "label": "School",
-   "options": "Customer"
+   "options": "Customer",
+   "in_list_view": 1
   },
   {
    "fetch_from": "school.customer_name",
@@ -39,7 +40,8 @@
    "fieldtype": "Link",
    "in_standard_filter": 1,
    "label": "Class",
-   "options": "Class"
+   "options": "Class",
+   "in_list_view": 1
   },
   {
    "fieldname": "mobile",
@@ -57,7 +59,8 @@
    "fieldtype": "Data",
    "in_standard_filter": 1,
    "label": "Roll No",
-   "search_index": 1
+   "search_index": 1,
+   "in_list_view": 1
   },
   {
    "bold": 1,
@@ -90,7 +93,8 @@
    "fieldname": "qualified",
    "fieldtype": "Check",
    "in_standard_filter": 1,
-   "label": "Qualified for Round Two"
+   "label": "Qualified for Round Two",
+   "in_list_view": 1
   },
   {
    "depends_on": "eval:doc.qualified == 1",
@@ -103,7 +107,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-09-28 12:25:30.444298",
+ "modified": "2026-11-26 16:00:00",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "Result",
@@ -126,5 +130,8 @@
  "rows_threshold_for_grid_search": 20,
  "sort_field": "creation",
  "sort_order": "DESC",
- "states": []
+ "states": [],
+ "title_field": "student_name",
+ "show_title_field_in_link": 1,
+ "search_fields": "student_name,roll_no"
 }

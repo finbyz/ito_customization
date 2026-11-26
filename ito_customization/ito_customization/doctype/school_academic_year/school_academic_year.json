@@ -20,18 +20,20 @@
   {
    "fieldname": "year_start_date",
    "fieldtype": "Date",
-   "label": "Year Start Date"
+   "label": "Year Start Date",
+   "in_list_view": 1
   },
   {
    "fieldname": "year_end_date",
    "fieldtype": "Date",
-   "label": "Year End Date"
+   "label": "Year End Date",
+   "in_list_view": 1
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-06-10 13:28:06.773245",
+ "modified": "2026-11-26 16:00:00",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "School Academic Year",
@@ -53,7 +55,7 @@
  ],
  "row_format": "Dynamic",
  "rows_threshold_for_grid_search": 20,
- "sort_field": "creation",
+ "sort_field": "year_start_date",
  "sort_order": "DESC",
  "states": []
 }
