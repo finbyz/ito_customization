@@ -4,7 +4,10 @@ frappe.ui.form.on("Registered Students", {
 
         const getFormat = async () => {
             if (!frm.doc.school) return "ITO Hall Ticket";
-            const r = await frappe.db.get_value("Customer", frm.doc.school, "custom_is_little_champ");
+            // Same rule as hall_ticket._resolve_format: Chitrakala, then WOF, then Little Champ, then ITO.
+            const r = await frappe.db.get_value("Customer", frm.doc.school, ["is_chitrakala", "custom_is_little_champ", "custom_is_wof"]);
+            if (r?.message?.is_chitrakala) return "Chitrakala Hall Ticket";
+            if (r?.message?.custom_is_wof) return "WOF Hall Ticket";
             return r?.message?.custom_is_little_champ ? "Little Champ Hall Ticket" : "ITO Hall Ticket";
         };
 

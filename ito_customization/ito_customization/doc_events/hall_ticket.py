@@ -10,6 +10,8 @@ from frappe.utils.pdf import get_pdf
 
 DEFAULT_FORMAT = "ITO Hall ticket"  # <- must match your Print Format's exact name/case
 LITTLE_CHAMP_FORMAT = "Little Champ Hall Ticket"
+CHITRAKALA_FORMAT = "Chitrakala Hall Ticket"
+WOF_FORMAT = "WOF Hall Ticket"
 
 POINTS_PER_MM = 72 / 25.4
 
@@ -42,6 +44,20 @@ FORMAT_SIZING = {
         "top_margin_mm": None,    # None -> vertically center the group instead
         "single_crop_mm": 153.5,  # same +10mm buffer convention as the ITO one
     },
+    CHITRAKALA_FORMAT: {
+        "card_height_mm": 127.6,  # the design is 1701 x 756 px: 287mm wide keeps it 127.6mm tall
+        "gap_mm": 8.2,
+        "per_page": 3,
+        "top_margin_mm": None,    # vertically center the group
+        "single_crop_mm": 137.6,
+    },
+    WOF_FORMAT: {
+        "card_height_mm": 127.6,  # same 1701 x 756 px design size as Chitrakala
+        "gap_mm": 8.2,
+        "per_page": 3,
+        "top_margin_mm": None,    # vertically center the group
+        "single_crop_mm": 137.6,
+    },
 }
 
 # --- backward-compatible aliases -------------------------------------------
@@ -57,21 +73,28 @@ SINGLE_PAGE_HEIGHT_MM = FORMAT_SIZING[DEFAULT_FORMAT]["single_crop_mm"]
 
 
 def _resolve_format(doc):
-    """Little Champ format if the student's school (Customer) has
-    custom_is_little_champ checked, else the default ITO format."""
+    """The hall ticket format for a student, from their school (Customer):
+    Chitrakala if is_chitrakala is checked (every student of the school gets
+    only the Chitrakala ticket), else WOF if custom_is_wof is checked (every
+    student gets only the WOF ticket), else Little Champ if
+    custom_is_little_champ is checked, else the default ITO format."""
     school = doc.get("school")
     if not school:
         return DEFAULT_FORMAT
     try:
-        is_little_champ = frappe.db.get_value(
-            "Customer", school, "custom_is_little_champ"
-        )
+        flags = frappe.db.get_value(
+            "Customer", school, ["is_chitrakala", "custom_is_little_champ", "custom_is_wof"], as_dict=True
+        ) or {}
     except Exception:
         frappe.log_error(
-            frappe.get_traceback(), "Hall Ticket: custom_is_little_champ lookup failed"
+            frappe.get_traceback(), "Hall Ticket: school type lookup failed"
         )
-        is_little_champ = 0
-    return LITTLE_CHAMP_FORMAT if is_little_champ else DEFAULT_FORMAT
+        flags = {}
+    if flags.get("is_chitrakala"):
+        return CHITRAKALA_FORMAT
+    if flags.get("custom_is_wof"):
+        return WOF_FORMAT
+    return LITTLE_CHAMP_FORMAT if flags.get("custom_is_little_champ") else DEFAULT_FORMAT
 
 
 def _separator_html(top_mm, gap_mm):
@@ -207,6 +230,42 @@ def get_registered_students_for_portal(selected_class=None):
 
     classes = sorted([str(c).strip() for c in raw_classes if c and str(c).strip()], key=_class_sort_key)
 
+    # Chitrakala schools (Customer.is_chitrakala) print the Chitrakala ticket, which shows only the
+    # Chitrakala competitions: the page lists those, by name, with the dates the ticket prints.
+    from ito_customization.ito_customization.doc_events.chitrakala_hall_ticket import (
+        COMPETITIONS,
+        TICKET_ORDER,
+        competition_dates,
+        competition_labels,
+        is_chitrakala_school,
+    )
+
+    from ito_customization.ito_customization.doc_events.wof_hall_ticket import (
+        get_wof_hall_ticket_data,
+        is_wof_school,
+    )
+
+    # Same order as _resolve_format: Chitrakala, WOF, Little Champ, ITO.
+    chitrakala = is_chitrakala_school(customer_name)
+    wof = not chitrakala and is_wof_school(customer_name)
+    if chitrakala:
+        program = "chitrakala"
+    elif wof:
+        program = "wof"
+    elif frappe.db.get_value("Customer", customer_name, "custom_is_little_champ"):
+        program = "little_champ"
+    else:
+        program = "ito"
+    # WOF only: the selected class's exams and the dates its tickets print.
+    exam_dates = []
+    competitions = []
+    if chitrakala:
+        dates = competition_dates(
+            customer_name, frappe.db.get_value("Customer", customer_name, "custom_current_academic_year")
+        )
+        labels = {key: label for key, label, _words in COMPETITIONS}
+        competitions = [{"label": labels[key], "date": dates[key]} for key in TICKET_ORDER if dates.get(key)]
+
     # 2. If selected_class is provided, fetch student details
     students = []
     if selected_class:
@@ -217,7 +276,7 @@ def get_registered_students_for_portal(selected_class=None):
                 "class": str(selected_class).strip(),
                 "not_registered": ("!=", 1),
             },
-            fields=["name", "roll_no", "student_name", "class", "mobile_number"],
+            fields=["name", "roll_no", "student_name", "class", "mobile_number", "academic_year"],
         )
 
         def _roll_sort_key(s):
@@ -233,11 +292,26 @@ def get_registered_students_for_portal(selected_class=None):
                 filters={"parent": r.name, "parenttype": "Registered Students"},
                 fields=["subject", "abbr"],
             )
-            subj_list = []
-            for sub in subjects:
-                val = sub.get("abbr") or sub.get("subject")
-                if val and val not in subj_list:
-                    subj_list.append(val)
+            if chitrakala:
+                subj_list = competition_labels(
+                    [sub.get("subject") for sub in subjects] + [sub.get("abbr") for sub in subjects]
+                )
+            elif wof:
+                # Exactly the exams the WOF ticket lists, by code.
+                ticket = get_wof_hall_ticket_data(
+                    frappe._dict(school=customer_name, academic_year=r.get("academic_year"),
+                                 subjects_registered=subjects, **{"class": r.get("class")})
+                )
+                subj_list = [e["code"] for e in ticket["exams"]]
+                for exam in ticket["exams"]:
+                    if exam["code"] not in {d["code"] for d in exam_dates}:
+                        exam_dates.append({"code": exam["code"], "label": exam["name"], "date": exam["date"]})
+            else:
+                subj_list = []
+                for sub in subjects:
+                    val = sub.get("abbr") or sub.get("subject")
+                    if val and val not in subj_list:
+                        subj_list.append(val)
             r["subjects"] = subj_list
             students.append(r)
 
@@ -246,6 +320,9 @@ def get_registered_students_for_portal(selected_class=None):
         "school": customer_name,
         "classes": classes,
         "students": students,
+        "program": program,
+        "competitions": competitions,
+        "exam_dates": exam_dates,
     }
 
 
@@ -314,16 +391,16 @@ def download_hall_tickets(names=None, selected_class=None):
     total = len(docs)
 
     # Split into format groups, preserving the sorted order within each.
-    grouped = {DEFAULT_FORMAT: [], LITTLE_CHAMP_FORMAT: []}
+    grouped = {DEFAULT_FORMAT: [], LITTLE_CHAMP_FORMAT: [], CHITRAKALA_FORMAT: [], WOF_FORMAT: []}
     for doc in docs:
         grouped[_resolve_format(doc)].append(doc)
 
     printed_so_far = 0
     all_page_blocks = []
 
-    # ITO tickets first, then Little Champ - swap this tuple's order if you
-    # want Little Champ tickets to print first.
-    for fmt in (DEFAULT_FORMAT, LITTLE_CHAMP_FORMAT):
+    # ITO tickets first, then Little Champ, Chitrakala and WOF - change this
+    # tuple's order to print them in another order.
+    for fmt in (DEFAULT_FORMAT, LITTLE_CHAMP_FORMAT, CHITRAKALA_FORMAT, WOF_FORMAT):
         fmt_docs = grouped[fmt]
         if not fmt_docs:
             continue
