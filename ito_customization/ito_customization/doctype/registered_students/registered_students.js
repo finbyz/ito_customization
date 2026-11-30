@@ -3,8 +3,11 @@ frappe.ui.form.on("Registered Students", {
         if (frm.is_new()) return;
 
         const getFormat = async () => {
+            // Same rule as hall_ticket._resolve_format: the student's own program boxes first,
+            // then the school's: Chitrakala, then WOF, then Little Champ, then ITO.
+            if (frm.doc.custom_is_chitrakala) return "Chitrakala Hall Ticket";
+            if (frm.doc.custom_is_wof) return "WOF Hall Ticket";
             if (!frm.doc.school) return "ITO Hall Ticket";
-            // Same rule as hall_ticket._resolve_format: Chitrakala, then WOF, then Little Champ, then ITO.
             const r = await frappe.db.get_value("Customer", frm.doc.school, ["is_chitrakala", "custom_is_little_champ", "custom_is_wof"]);
             if (r?.message?.is_chitrakala) return "Chitrakala Hall Ticket";
             if (r?.message?.custom_is_wof) return "WOF Hall Ticket";

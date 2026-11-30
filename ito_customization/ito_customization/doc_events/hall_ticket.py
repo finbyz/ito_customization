@@ -1,7 +1,7 @@
 import json
 import re
 from io import BytesIO
-from frappe.utils import scrub_urls
+from frappe.utils import cint, scrub_urls
 import frappe
 from frappe import _
 from pypdf import PdfReader, PdfWriter
@@ -77,7 +77,15 @@ def _resolve_format(doc):
     Chitrakala if is_chitrakala is checked (every student of the school gets
     only the Chitrakala ticket), else WOF if custom_is_wof is checked (every
     student gets only the WOF ticket), else Little Champ if
-    custom_is_little_champ is checked, else the default ITO format."""
+    custom_is_little_champ is checked, else the default ITO format.
+
+    The student's own program checkboxes (custom_is_chitrakala, custom_is_wof, set when the
+    portal registers them) come first, so a school in both programs prints each student's own
+    ticket. Students without either box ticked fall back to the school's rule."""
+    if cint(doc.get("custom_is_chitrakala")):
+        return CHITRAKALA_FORMAT
+    if cint(doc.get("custom_is_wof")):
+        return WOF_FORMAT
     school = doc.get("school")
     if not school:
         return DEFAULT_FORMAT

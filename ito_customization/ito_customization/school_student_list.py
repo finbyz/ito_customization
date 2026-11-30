@@ -713,6 +713,8 @@ def save_school_student_list(filedata=None, filename=None, replace=0):
             student.mobile_number = row["mobile"]
             student.serial_number = row["serial_no"]
             student.registration_source = SOURCE_SCHOOL
+            if school.is_wof:
+                student.custom_is_wof = 1
             for subject_name, abbr in zip(row["subject_names"], row["subjects"]):
                 student.append("subjects_registered", {"subject": subject_name, "abbr": abbr})
             student.insert(ignore_permissions=True)
