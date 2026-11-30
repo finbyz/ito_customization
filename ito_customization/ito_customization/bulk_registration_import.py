@@ -925,8 +925,13 @@ def import_record(clean, ctx) -> str:
 	if clean.principal:
 		api.create_or_update_principal(clean.principal, customer.name)
 
+	# A teacher that cannot be saved (its email belongs to another school's teacher ...) is skipped
+	# with a note on the row; the rest of the school still imports. Unchanged teachers are not saved.
+	clean.teacher_notes = []
 	if clean.staff:
-		api.create_or_update_teachers(_merge_staff(customer.name, clean.staff), customer.name)
+		api.create_or_update_teachers(
+			_merge_staff(customer.name, clean.staff), customer.name, skipped=clean.teacher_notes
+		)
 
 	if clean.enrollment:
 		_update_exams_summary(customer.name, clean, ctx)
@@ -1412,9 +1417,10 @@ def run_import(import_name: str) -> None:
 			frappe.db.release_savepoint("ito_bulk_import_row")
 			frappe.db.commit()
 			done = _("Updated") if clean.existing else _("Created")
-			results.append(
-				_log_row(record, clean, ctx, "Imported", fixes, f"{done}. {_plan_text(clean)}", undo, customer)
-			)
+			summary = f"{done}. {_plan_text(clean)}"
+			if clean.get("teacher_notes"):
+				summary += "\n" + "\n".join(f"Teacher skipped: {note}" for note in clean.teacher_notes)
+			results.append(_log_row(record, clean, ctx, "Imported", fixes, summary, undo, customer))
 		except Exception as e:
 			frappe.db.rollback(save_point="ito_bulk_import_row")
 			frappe.log_error(frappe.get_traceback(), f"ITO Bulk Import {import_name} row {clean.row_no}")

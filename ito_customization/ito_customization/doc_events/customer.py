@@ -24,15 +24,9 @@ def sync_teachers(doc, method=None):
     # Remove school_name from deleted teachers
     for teacher_name in linked_teachers:
         if teacher_name not in current_teachers:
-            teacher_doc = frappe.get_doc(
-                "Teacher",
-                teacher_name
-            )
-            teacher_doc.school_name = ""
-            teacher_doc.flags.ignore_mandatory = True
-            teacher_doc.save(
-                ignore_permissions=True
-            )
+            # Only school_name changes, so write that field alone: a full save re-runs the Teacher's
+            # validations (unique email) and can stop the Customer save on unrelated old data.
+            frappe.db.set_value("Teacher", teacher_name, "school_name", "")
 
     # Update school_name for current teachers
     for teacher_name in current_teachers:
@@ -40,17 +34,32 @@ def sync_teachers(doc, method=None):
             "Teacher",
             teacher_name
         ):
-            teacher_doc = frappe.get_doc(
-                "Teacher",
-                teacher_name
-            )
-            if teacher_doc.school_name == doc.name:
+            if frappe.db.get_value("Teacher", teacher_name, "school_name") == doc.name:
                 continue
-            teacher_doc.school_name = doc.name
-            teacher_doc.flags.ignore_mandatory = True
-            teacher_doc.save(
-                ignore_permissions=True
-            )
+            frappe.db.set_value("Teacher", teacher_name, "school_name", doc.name)
+
+
+def sync_school_name(doc, method=None):
+    """A corrected school name reaches the copies other records keep of it.
+
+    Registered Students.full_name (printed on the hall tickets) and the Exams Summary name are fetched
+    from the Customer only when those records are saved, so they would keep the old name. Records are
+    matched on the Customer ID, which is the school code, never on the name.
+    """
+    if doc.is_new() or not doc.has_value_changed("customer_name"):
+        return
+    for doctype, link_field, name_field in (
+        ("Registered Students", "school", "full_name"),
+        ("Exams Summary", "customer", "customer_name"),
+    ):
+        frappe.db.set_value(
+            doctype, {link_field: doc.name}, name_field, doc.customer_name, update_modified=False
+        )
+    # Only the open Books Selection: submitted ones are orders already placed.
+    frappe.db.set_value(
+        "Books Selection", {"customer": doc.name, "is_submitted": 0}, "customer_name", doc.customer_name,
+        update_modified=False,
+    )
 
 
 # custom_state stores a plain state name (from frappe.boot.india_state_options).

@@ -3,6 +3,7 @@
 
 from functools import reduce
 import frappe
+from frappe.utils import strip_html
 from ito_customization.ito_customization.academic_year import (
 	DEFAULT_ACADEMIC_YEAR,
 	academic_year_filter,
@@ -732,7 +733,49 @@ def create_or_update_principal(principal, customer_name):
 # 	customer.save(ignore_permissions=True)
 
 
-def create_or_update_teachers(coordinators, customer_name):
+def _find_school_teacher(customer, email, name):
+	"""The Teacher a sheet or form row refers to, or None to create one.
+
+	1. Same email at this school (customer_reference or school_name).
+	2. Same email on a Teacher that has no school yet.
+	3. Same name at this school.
+	A Teacher with this email at another school is never taken over.
+	"""
+	if email:
+		for field in ("customer_reference", "school_name"):
+			found = frappe.db.get_value("Teacher", {"email_id": email, field: customer})
+			if found:
+				return found
+		for row in frappe.get_all("Teacher", {"email_id": email}, ["name", "customer_reference", "school_name"]):
+			if not row.customer_reference and not row.school_name:
+				return row.name
+	if name:
+		for field in ("customer_reference", "school_name"):
+			found = frappe.db.get_value("Teacher", {"name1": name, field: customer})
+			if found:
+				return found
+	return None
+
+
+def _email_owner_elsewhere(email, teacher_name):
+	"""Another Teacher (name, school) already using this email, or None."""
+	if not email:
+		return None
+	return frappe.db.get_value(
+		"Teacher",
+		{"email_id": email, "name": ["!=", teacher_name or ""]},
+		["name", "school_name"],
+		as_dict=True,
+	)
+
+
+def create_or_update_teachers(coordinators, customer_name, skipped=None):
+	"""Create or update the school's teachers and rebuild its Teachers Details table.
+
+	An unchanged teacher is not saved again. With `skipped` (a list), a teacher that cannot be saved,
+	for example because another school's teacher has the email, is left out with a note in the list
+	instead of stopping the whole import.
+	"""
 	customer = frappe.get_doc("Customer", customer_name)
 
 	subject_map = {
@@ -785,53 +828,68 @@ def create_or_update_teachers(coordinators, customer_name):
 		ensure_subject_exists(subject)
 
 		teacher_email = (coordinator.get("email") or "").strip().lower()
-		teacher_name = None
+		person = (coordinator.get("name") or "").strip()
+		teacher_name = _find_school_teacher(customer.name, teacher_email, person)
+		if teacher_name in processed_teacher_names and person and frappe.db.get_value("Teacher", teacher_name, "name1") != person:
+			# One email given for two different people: never overwrite the teacher saved for the first role.
+			teacher_name = None
+		teacher = frappe.get_doc("Teacher", teacher_name) if teacher_name else frappe.new_doc("Teacher")
 
-		# Same email within this school -> update the existing Teacher
-		if teacher_email:
-			teacher_name = frappe.db.get_value("Teacher", {
-				"email_id": teacher_email,
-				"customer_reference": customer.name
-			})
+		values = {
+			"name1": person,
+			"phone_number": coordinator.get("mobile") or teacher.get("phone_number"),
+			"email_id": teacher_email or teacher.get("email_id"),
+			"date_of_birth": coordinator.get("dob") or teacher.get("date_of_birth") or "2000-01-01",
+			"subject": subject,
+			"status": "Active",
+			"experience": "Experienced",
+			"customer_reference": customer.name,
+			"school_name": customer.name,
+		}
+		changed = teacher.is_new() or any(
+			str(teacher.get(field) or "") != str(value or "") for field, value in values.items()
+		)
 
-		# Fallback: same name within this school
-		if not teacher_name:
-			teacher_name = frappe.db.get_value("Teacher", {
-				"name1": coordinator.get("name"),
-				"customer_reference": customer.name
-			})
-
-		if teacher_name:
-			teacher = frappe.get_doc("Teacher", teacher_name)
-		else:
-			teacher = frappe.new_doc("Teacher")
-
-		teacher.name1 = coordinator.get("name")
-		teacher.phone_number = coordinator.get("mobile")
-		teacher.email_id = coordinator.get("email")
-		teacher.date_of_birth = coordinator.get("dob") or getattr(teacher, "date_of_birth", None) or "2000-01-01"
-		teacher.subject = subject
-		teacher.status = "Active"
-		teacher.experience = "Experienced"
-		teacher.customer_reference = customer.name
-		teacher.school_name = customer.name
-
-		if teacher.is_new():
-			teacher.insert(ignore_permissions=True)
-		else:
-			teacher.save(ignore_permissions=True)
-
-		# >>> CHANGE: rename via inner function, no set_user switching
-		new_docname = (teacher.name1 or "").strip()
-		if new_docname and teacher.name != new_docname:
-			if frappe.db.exists("Teacher", new_docname):
-				new_docname = f"{new_docname}-{teacher.name[-4:]}"
-			if teacher.name != new_docname:
-				_rename_doc(
-					"Teacher", teacher.name, new_docname,
-					force=True, ignore_permissions=True
+		if changed:
+			owner = _email_owner_elsewhere(values["email_id"], None if teacher.is_new() else teacher.name)
+			if owner and skipped is not None:
+				where = f" of {owner.school_name}" if owner.school_name and owner.school_name != customer.name else ""
+				skipped.append(
+					f"{person} ({subject}): email {values['email_id']} is already used by teacher {owner.name}{where}, not saved"
 				)
-			teacher = frappe.get_doc("Teacher", new_docname)
+				if teacher.is_new():
+					continue
+				changed = False  # keep the stored teacher as it is and still list it on the school
+
+		if changed:
+			teacher.update(values)
+			try:
+				frappe.db.savepoint("teacher_row")
+				if teacher.is_new():
+					teacher.insert(ignore_permissions=True)
+				else:
+					teacher.save(ignore_permissions=True)
+
+				new_docname = (teacher.name1 or "").strip()
+				if new_docname and teacher.name != new_docname:
+					if frappe.db.exists("Teacher", new_docname):
+						new_docname = f"{new_docname}-{teacher.name[-4:]}"
+					if teacher.name != new_docname:
+						_rename_doc(
+							"Teacher", teacher.name, new_docname,
+							force=True, ignore_permissions=True
+						)
+					teacher = frappe.get_doc("Teacher", new_docname)
+				frappe.db.release_savepoint("teacher_row")
+			except Exception as e:
+				if skipped is None:
+					raise
+				frappe.db.rollback(save_point="teacher_row")
+				frappe.local.message_log = []
+				skipped.append(f"{person} ({subject}): {strip_html(str(e))}, not saved")
+				if not teacher_name:
+					continue
+				teacher = frappe.get_doc("Teacher", teacher_name)
 
 		if teacher.name in processed_teacher_names:
 			continue
@@ -4242,6 +4300,7 @@ def _save_chitrakala_rosters(customer_name, payload, competitions=None, append=F
 					replacement.full_name = school_name
 					replacement.ito_school_code = ito_code
 					replacement.set("class", item_cls)
+					replacement.custom_is_chitrakala = 1
 					replacement.set("subjects_registered", [])
 					for sub in ssubjects:
 						replacement.append("subjects_registered", {
@@ -4266,6 +4325,7 @@ def _save_chitrakala_rosters(customer_name, payload, competitions=None, append=F
 					rs_doc.full_name = school_name
 					rs_doc.ito_school_code = ito_code
 					rs_doc.set("class", item_cls)
+					rs_doc.custom_is_chitrakala = 1
 					rs_doc.set("subjects_registered", [])
 					for sub in ssubjects:
 						rs_doc.append("subjects_registered", {
@@ -4287,6 +4347,7 @@ def _save_chitrakala_rosters(customer_name, payload, competitions=None, append=F
 					rs_doc.full_name = school_name
 					rs_doc.ito_school_code = ito_code
 					rs_doc.set("class", item_cls)
+					rs_doc.custom_is_chitrakala = 1
 					rs_doc.set("subjects_registered", [])
 					for sub in ssubjects:
 						rs_doc.append("subjects_registered", {
@@ -4859,6 +4920,7 @@ def save_wof_olympiad_student_list():
 						replacement.full_name = school_name
 						replacement.ito_school_code = ito_code
 						replacement.set("class", item_cls)
+						replacement.custom_is_wof = 1
 						replacement.set("subjects_registered", [])
 						for sub in ssubjects:
 							replacement.append("subjects_registered", {
@@ -4881,6 +4943,7 @@ def save_wof_olympiad_student_list():
 						rs_doc.full_name = school_name
 						rs_doc.ito_school_code = ito_code
 						rs_doc.set("class", item_cls)
+						rs_doc.custom_is_wof = 1
 						rs_doc.set("subjects_registered", [])
 						for sub in ssubjects:
 							rs_doc.append("subjects_registered", {
@@ -4900,6 +4963,7 @@ def save_wof_olympiad_student_list():
 						rs_doc.full_name = school_name
 						rs_doc.ito_school_code = ito_code
 						rs_doc.set("class", item_cls)
+						rs_doc.custom_is_wof = 1
 						rs_doc.set("subjects_registered", [])
 						for sub in ssubjects:
 							rs_doc.append("subjects_registered", {

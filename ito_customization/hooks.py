@@ -191,6 +191,7 @@ doc_events = {
     "Customer": {
         "on_update": [
             "ito_customization.ito_customization.doc_events.customer.sync_teachers",
+            "ito_customization.ito_customization.doc_events.customer.sync_school_name",
             "ito_customization.ito_customization.doc_events.customer.sync_school_code",
             "ito_customization.ito_customization.doc_events.customer.sync_token_expiry_with_deadline",
             # "ito_customization.ito_customization.doc_events.hd_customer.sync_school_code_to_hd",
