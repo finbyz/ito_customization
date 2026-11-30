@@ -2274,7 +2274,7 @@
   "name": "Item-custom_form_name",
   "no_copy": 0,
   "non_negative": 0,
-  "options": "\nITO Registration\nLittle Champ Registration\nWOF Registration\nStudent Portal",
+  "options": "\nITO Registration\nLittle Champ Registration\nWOF Registration\nStudent Portal\nWOF Student Portal\nChitrakala Student Portal",
   "permlevel": 0,
   "placeholder": null,
   "precision": "",

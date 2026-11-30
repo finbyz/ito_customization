@@ -36,6 +36,90 @@ def get_token_expiry(application_deadline=None):
 	return frappe.utils.add_to_date(frappe.utils.now_datetime(), days=TOKEN_VALIDITY_DAYS)
 
 
+# Student fee Item per programme (Item.custom_form_name). Until that Item exists, the ITO
+# "Student Portal Registration" fee is charged.
+STUDENT_PORTAL_FEE_FORMS = {
+	"wof": "WOF Student Portal",
+	"chitrakala": "Chitrakala Student Portal",
+}
+
+
+def get_student_portal_program(customer):
+	"""The school's programme on the Student Portal.
+
+	Same order as the hall tickets: Is Chitrakala, then Is WOF, then Is Little Champ, else ITO.
+	"""
+	flags = frappe.db.get_value(
+		"Customer", customer, ["is_chitrakala", "custom_is_wof", "custom_is_little_champ"], as_dict=True
+	) or frappe._dict()
+	if cint(flags.is_chitrakala):
+		return "chitrakala"
+	if cint(flags.custom_is_wof):
+		return "wof"
+	if cint(flags.custom_is_little_champ):
+		return "little_champ"
+	return "ito"
+
+
+def get_student_portal_fee(program):
+	"""get_registration_fee() result for the programme's student fee."""
+	from ito_customization.ito_customization.api import get_registration_fee
+
+	form_name = STUDENT_PORTAL_FEE_FORMS.get(program)
+	if form_name:
+		fee_info = get_registration_fee(form_name)
+		if fee_info and fee_info.get("success") and fee_info.get("item_code"):
+			return fee_info
+	return get_registration_fee("Student Portal Registration")
+
+
+def get_program_exam_subjects(customer_doc, program):
+	"""The exams a WOF or Chitrakala student can pick, in Yearly Exam Date order.
+
+	WOF: the school's WOF Exams Summary -> Yearly Exam Date rows that are not Chitrakala.
+	Chitrakala: the Yearly Exam Date that holds the school's Chitrakala rows (for_chitrakala = 1).
+	Returns None for ITO and Little Champ, which keep their own subject list.
+	"""
+	if program not in ("wof", "chitrakala"):
+		return None
+
+	from ito_customization.ito_customization.doc_events.chitrakala_hall_ticket import (
+		_exam_detail as chitrakala_exam_detail,
+		competition_key,
+	)
+	from ito_customization.ito_customization.doc_events.wof_hall_ticket import (
+		_fallback_exam_detail,
+		_wof_summary,
+	)
+
+	academic_year = customer_doc.get("custom_current_academic_year")
+	if program == "chitrakala":
+		exam_detail = chitrakala_exam_detail(customer_doc.name, academic_year)
+	else:
+		summary = _wof_summary(customer_doc.name)
+		exam_detail = (summary.exam_detail if summary else None) or _fallback_exam_detail(academic_year)
+	if not exam_detail:
+		return []
+
+	subjects = []
+	for row in frappe.get_all(
+		"Yearly Exam Date CT",
+		filters={"parent": exam_detail, "parenttype": "Yearly Exam Date"},
+		fields=["subject", "for_chitrakala"],
+		order_by="idx asc",
+	):
+		if not row.subject or row.subject in subjects:
+			continue
+		is_competition = bool(cint(row.for_chitrakala))
+		if program == "chitrakala" and not is_competition:
+			continue
+		# A WOF exam is never a Chitrakala competition, even on a row not flagged as one.
+		if program == "wof" and (is_competition or competition_key(row.subject)):
+			continue
+		subjects.append(row.subject)
+	return subjects
+
+
 def _get_book_order_item():
 	"""
 	Returns the single, admin-provisioned Item used for every book-order
@@ -312,16 +396,19 @@ def get_customer_exam_details(customer=None, school_code=None, token=None, class
 	customer_doc = frappe.get_doc("Customer", customer)
 	code = customer_doc.get("custom_school_code") or customer_doc.get("custom_ito_school_code") or customer_doc.name
 	address = _get_customer_full_address(customer_doc)
-	is_lc = bool(customer_doc.get("custom_is_little_champ"))
+	program = get_student_portal_program(customer_doc.name)
+	is_lc = program == "little_champ"
 
 	if not class_grade:
 		class_grade = "Nursery" if is_lc else "6"
 
-	subjects = []
-	seen = set()
+	# WOF and Chitrakala schools list only their own exams.
+	program_subjects = get_program_exam_subjects(customer_doc, program)
+	subjects = list(program_subjects or [])
+	seen = set(subjects)
 
-	# 1. Fetch from Exams Summary linked to customer
-	exams_summaries = frappe.get_all(
+	# 1. Fetch from Exams Summary linked to customer (ITO and Little Champ)
+	exams_summaries = [] if program_subjects is not None else frappe.get_all(
 		"Exams Summary",
 		filters={"customer": customer},
 		fields=["name", "exam_detail"]
@@ -342,7 +429,7 @@ def get_customer_exam_details(customer=None, school_code=None, token=None, class
 					subjects.append(row.subject)
 
 	# 2. Fallback to active/latest Yearly Exam Date if no subjects found in Exams Summary
-	if not subjects:
+	if not subjects and program_subjects is None:
 		ay = customer_doc.get("custom_current_academic_year")
 		yed_filters = {"docstatus": 1}
 		if ay:
@@ -390,8 +477,7 @@ def get_customer_exam_details(customer=None, school_code=None, token=None, class
 			"pyqp_price": get_book_unit_price(subj, class_grade, "pyqp"),
 		})
 
-	from ito_customization.ito_customization.api import get_registration_fee
-	fee_info = get_registration_fee("Student Portal Registration")
+	fee_info = get_student_portal_fee(program)
 	registration_fee_rate = flt(fee_info.get("rate_inr") or fee_info.get("rate_usd") or 150) if fee_info and fee_info.get("success") else 150.0
 
 	raw_expiry = customer_doc.get(TOKEN_EXPIRY_FIELD) or customer_doc.get("custom_consent_token_expiry")
@@ -415,6 +501,9 @@ def get_customer_exam_details(customer=None, school_code=None, token=None, class
 		"registration_fee_rate": registration_fee_rate,
 		"delivery_charge_rate": get_delivery_charge_rate(customer, "Olympiad Books"),
 		"is_little_champ": is_lc,
+		# "ito" | "little_champ" | "wof" | "chitrakala": names the portal and hides books for Chitrakala.
+		"program": program,
+		"books_enabled": program != "chitrakala",
 		"custom_consent_token_expiry": expiry_str
 	}
 
@@ -535,8 +624,7 @@ def create_payment_entry_for_student_portal_registration(doc, exam_count):
             if not customer or not frappe.db.exists("Customer", customer):
                 return None, None
 
-            from ito_customization.ito_customization.api import get_registration_fee
-            fee_info = get_registration_fee("Student Portal Registration")
+            fee_info = get_student_portal_fee(get_student_portal_program(customer))
             item_code = fee_info.get("item_code") if fee_info and fee_info.get("success") else None
             rate = flt(fee_info.get("rate_inr") or fee_info.get("rate_usd") or 150) if fee_info and fee_info.get("success") else 150.0
 
@@ -702,8 +790,7 @@ def initiate_student_portal_registration_payment(registration_payload, exam_coun
 			if not customer or not frappe.db.exists("Customer", customer):
 				return None, None
 
-			from ito_customization.ito_customization.api import get_registration_fee
-			fee_info = get_registration_fee("Student Portal Registration")
+			fee_info = get_student_portal_fee(get_student_portal_program(customer))
 			item_code = fee_info.get("item_code") if fee_info and fee_info.get("success") else None
 			rate = flt(fee_info.get("rate_inr") or fee_info.get("rate_usd") or 150) if fee_info and fee_info.get("success") else 150.0
 
@@ -866,6 +953,9 @@ def create_student_portal_entry(data):
 				"message": "Registration is only allowed once! You can order books. Contact support if you have any queries."
 			}
 
+		# WOF and Chitrakala students may only pick their programme's exams.
+		allowed_subjects = get_program_exam_subjects(customer_doc, get_student_portal_program(customer))
+
 		exam_list = []
 		exam_count = 0
 		for item in data.get("selected_exams", []):
@@ -877,6 +967,8 @@ def create_student_portal_entry(data):
 					"Student Portal - Invalid Subject"
 				)
 				continue
+			if allowed_subjects is not None and subject not in allowed_subjects:
+				return {"success": False, "message": f"{subject} is not an exam offered for this school."}
 
 			is_sel = 1 if item.get("selected") or item.get("check_ptxn") else 0
 			if is_sel:
@@ -1485,6 +1577,9 @@ def save_student_portal_book_order(data):
 		)
 		if err:
 			return err
+
+		if get_student_portal_program(customer) == "chitrakala":
+			return {"success": False, "message": "Books cannot be ordered for Chitrakala competitions."}
 
 		customer_doc = frappe.get_doc("Customer", customer)
 		school_code = (
