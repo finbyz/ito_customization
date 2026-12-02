@@ -82,14 +82,18 @@ def create_or_update_manual_registration_invoice(
         if form_name in (ITO_PAGE, "WOF Olympiad")
         else 0
     )
+    if not str(details.get(PAYMENT_MODES[mode][1]) or "").strip():
+        frappe.throw(_("Payment reference is required."))
+    invoice = _find_manual_invoice(customer, company, item_code, mode, details)
     if form_name in (ITO_PAGE, "WOF Olympiad"):
-        from ito_customization.ito_customization import school_student_list
+        from ito_customization.ito_customization.registration_payment import list_fee_due
 
-        basis = school_student_list.get_fee_basis(customer)
-        if basis["has_list"]:
-            # Derived from the saved student list, never from the request.
-            total_students = basis["entries"]
-            free_registrations = basis["free"]
+        # Derived from the saved student list, never from the request, less what earlier payments for
+        # the list already cover. The invoice being updated is left out of what is covered.
+        due = list_fee_due(customer, company, item_code, exclude=invoice.name if invoice else None)
+        if due is not None:
+            total_students = due
+            free_registrations = 0
     if free_registrations < 0 or free_registrations > total_students:
         frappe.throw(_("Invalid number of free registrations."))
     paid_students = total_students - free_registrations
@@ -102,7 +106,6 @@ def create_or_update_manual_registration_invoice(
         amount = flt(amount * (1 - retention_rate), 2)
         rate = amount / paid_students
     amount_paid = _validate_payment(details, mode, amount)
-    invoice = _find_manual_invoice(customer, company, item_code, mode, details)
     if not invoice:
         invoice = frappe.new_doc("Sales Invoice")
 

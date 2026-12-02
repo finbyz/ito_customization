@@ -111,6 +111,7 @@ class TestSchoolStudentList(IntegrationTestCase):
     def setUp(self):
         frappe.set_user("Administrator")
         for school in self.schools:
+            frappe.db.delete("Student Name Change Log", {"school": school})
             for name in frappe.get_all("Registered Students", filters={"school": school}, pluck="name"):
                 frappe.delete_doc("Registered Students", name, force=True, ignore_permissions=True)
             for name in frappe.get_all("Exams Summary", filters={"customer": school}, pluck="name"):
@@ -226,25 +227,132 @@ class TestSchoolStudentList(IntegrationTestCase):
         self.assertFalse(ssl.get_fee_basis(self.schools[0])["has_list"])
         self.assertTrue(ssl.get_fee_basis(self.schools[1])["has_list"])
 
-    def test_replace_needs_confirmation_and_then_replaces(self):
-        self.upload(HEADER, "1,Old One,5,,Yes,No,No,No,No", "2,Old Two,5,,Yes,No,No,No,No")
-        result = self.upload(HEADER, "1,New One,7,,Yes,No,No,No,No")
-        self.assertTrue(result.get("needs_confirmation"))
+    def test_upload_adds_to_saved_list_and_skips_saved_students(self):
+        self.upload(HEADER, "1,Old One,5,9876543210,Yes,No,No,No,No", "2,Old Two,5,,Yes,No,No,No,No")
+        old = set(frappe.get_all("Registered Students", filters={"school": self.schools[0]}, pluck="name"))
+
+        # the full list again (spacing, case and mobile format differ) plus one new student
+        preview = ssl.preview_school_student_list(
+            encode(HEADER, "1,old  one,5,98765 43210,Yes,No,No,No,No", "2,Old Two,5,,Yes,No,No,No,No", "3,New One,7,,Yes,No,No,No,No"),
+            "list.csv",
+        )
+        self.assertEqual((preview["new_rows"], preview["already_saved_rows"], preview["existing_students"]), (1, 2, 2))
+        result = self.upload(
+            HEADER, "1,old  one,5,98765 43210,Yes,No,No,No,No", "2,Old Two,5,,Yes,No,No,No,No", "3,New One,7,,Yes,No,No,No,No"
+        )
+        self.assertTrue(result["success"], result)
+        self.assertEqual((result["added"], result["skipped"], result["students"]), (1, 2, 3))
+        names = set(frappe.get_all("Registered Students", filters={"school": self.schools[0]}, pluck="name"))
+        # saved students are kept as they are, never removed and created again
+        self.assertTrue(old < names)
+        doc = frappe.get_doc("Exams Summary", {"customer": self.schools[0], "is_little_champ": 0, "is_wof": 0})
+        self.assertEqual(sorted((r.get("class"), r.no_of_students) for r in doc.exam_summary), [("5", 2), ("7", 1)])
+
+    def test_upload_of_only_saved_students_adds_nothing(self):
+        self.upload(HEADER, "1,Own,5,,Yes,No,No,No,No")
+        result = self.upload(HEADER, "1,Own,5,,Yes,No,No,No,No")
+        self.assertFalse(result["success"])
+        self.assertEqual(result["preview"]["new_rows"], 0)
+        self.assertEqual(frappe.db.count("Registered Students", {"school": self.schools[0]}), 1)
+
+    def test_same_name_in_another_class_is_a_new_student(self):
+        self.upload(HEADER, "1,Asha Rao,5,,Yes,No,No,No,No")
+        result = self.upload(HEADER, "1,Asha Rao,6,,Yes,No,No,No,No")
+        self.assertTrue(result["success"], result)
         self.assertEqual(frappe.db.count("Registered Students", {"school": self.schools[0]}), 2)
 
-        result = self.upload(HEADER, "1,New One,7,,Yes,No,No,No,No", replace=1)
-        self.assertTrue(result["success"], result)
-        names = frappe.get_all("Registered Students", filters={"school": self.schools[0]}, pluck="student_name")
-        # a site-wide Case Format rule may re-case names on save, so compare without case
-        self.assertEqual([n.upper() for n in names], ["NEW ONE"])
-        doc = frappe.get_doc("Exams Summary", {"customer": self.schools[0], "is_little_champ": 0, "is_wof": 0})
-        self.assertEqual([(r.get("class"), r.no_of_students) for r in doc.exam_summary], [("7", 1)])
-
-    def test_replace_keeps_link_students(self):
+    def test_upload_keeps_link_students(self):
         self.make_link_student(self.schools[0], "LINK STUDENT")
         self.upload(HEADER, "1,Own,5,,Yes,No,No,No,No")
-        self.upload(HEADER, "1,Own Again,5,,Yes,No,No,No,No", replace=1)
+        self.upload(HEADER, "1,Own Again,5,,Yes,No,No,No,No")
         self.assertTrue(frappe.db.exists("Registered Students", {"student_name": "LINK STUDENT", "not_registered": 0}))
+
+    def open_review_window(self, school=None):
+        today = frappe.utils.today()
+        frappe.db.set_value(
+            "Customer",
+            school or self.schools[0],
+            {
+                "custom_application_deadline": frappe.utils.add_days(today, -1),
+                "custom_review_window_deadline": frappe.utils.add_days(today, 3),
+            },
+        )
+        self.addCleanup(
+            frappe.db.set_value,
+            "Customer",
+            school or self.schools[0],
+            {"custom_application_deadline": None, "custom_review_window_deadline": None},
+        )
+
+    def test_names_cannot_be_changed_outside_the_review_window(self):
+        self.upload(HEADER, "1,Asha Rao,5,,Yes,No,No,No,No")
+        student = frappe.get_all("Registered Students", filters={"school": self.schools[0]}, pluck="name")[0]
+        self.assertFalse(ssl.get_school_student_list()["can_edit_names"])
+        with self.assertRaises(frappe.ValidationError):
+            ssl.update_student_name(student, "Asha Roy")
+
+    def test_name_change_in_review_window_is_logged_each_time(self):
+        self.upload(HEADER, "1,Asha Rao,5,,Yes,No,No,No,No")
+        student = frappe.get_all("Registered Students", filters={"school": self.schools[0]}, pluck="name")[0]
+        self.open_review_window()
+        listing = ssl.get_school_student_list()
+        self.assertTrue(listing["can_edit_names"])
+        self.assertEqual(listing["students"][0]["name_changes"], 0)
+
+        ssl.update_student_name(student, "  asha   roy ")
+        result = ssl.update_student_name(student, "Asha Ray")
+        self.assertEqual(result["name_changes"], 2)
+        doc = frappe.get_doc("Registered Students", student)
+        self.assertEqual(doc.student_name.upper(), "ASHA RAY")
+        # only the name changed
+        self.assertEqual((doc.get("class"), [r.abbr.upper() for r in doc.subjects_registered]), ("5", ["NHO"]))
+
+        log = ssl.get_student_name_log(student)["entries"]
+        self.assertEqual(
+            [(e.old_name.upper(), e.new_name.upper()) for e in log],
+            [("ASHA RAO", "ASHA ROY"), ("ASHA ROY", "ASHA RAY")],
+        )
+        self.assertEqual(ssl.get_school_student_list()["students"][0]["name_changes"], 2)
+
+    def test_same_or_empty_name_is_refused(self):
+        self.upload(HEADER, "1,Asha Rao,5,,Yes,No,No,No,No")
+        student = frappe.get_all("Registered Students", filters={"school": self.schools[0]}, pluck="name")[0]
+        self.open_review_window()
+        for bad in ("asha  rao", "   "):
+            with self.assertRaises(frappe.ValidationError):
+                ssl.update_student_name(student, bad)
+        self.assertEqual(frappe.db.count("Student Name Change Log", {"student": student}), 0)
+
+    def test_school_cannot_rename_or_read_log_of_another_schools_student(self):
+        self.upload(HEADER, "1,Other School Kid,5,,Yes,No,No,No,No", user=self.users[1])
+        other = frappe.get_all("Registered Students", filters={"school": self.schools[1]}, pluck="name")[0]
+        frappe.set_user(self.users[0])
+        self.open_review_window()
+        with self.assertRaises(frappe.PermissionError):
+            ssl.update_student_name(other, "Changed")
+        with self.assertRaises(frappe.PermissionError):
+            ssl.get_student_name_log(other)
+
+    def test_fee_due_is_only_what_earlier_payments_do_not_cover(self):
+        from ito_customization.ito_customization import registration_payment as rp
+
+        self.upload(HEADER, "1,One,5,,Yes,No,No,No,No", "2,Two,5,,Yes,No,No,No,No")
+        self.upload(HEADER, "1,Three,5,,Yes,No,No,No,No", "2,Four,6,,Yes,No,No,No,No", "3,Five,6,,Yes,No,No,No,No")
+        # two registrations were paid before the three new students were added
+        with patch.object(rp, "_covered_fee_entries", return_value=2):
+            self.assertEqual(rp.list_fee_due(self.schools[0], "Company", "Fee Item"), 3)
+        with patch.object(rp, "_covered_fee_entries", return_value=5):
+            self.assertEqual(rp.list_fee_due(self.schools[0], "Company", "Fee Item"), 0)
+        self.assertIsNone(rp.list_fee_due(self.schools[1], "Company", "Fee Item"))
+
+    def test_payments_before_the_list_was_uploaded_do_not_count(self):
+        from ito_customization.ito_customization import registration_payment as rp
+
+        self.assertIsNone(rp._list_started_on(self.schools[0]))
+        self.assertEqual(rp._covered_fee_entries(self.schools[0], "Company", "Fee Item"), 0)
+        self.upload(HEADER, "1,One,5,,Yes,No,No,No,No")
+        first = frappe.db.get_value("Registered Students", {"school": self.schools[0]}, "creation")
+        self.assertEqual(rp._list_started_on(self.schools[0]), first)
 
     def test_list_stays_editable_after_registration_is_submitted(self):
         self.upload(HEADER, "1,Own,5,,Yes,No,No,No,No")
@@ -500,7 +608,7 @@ class TestWofStudentList(IntegrationTestCase):
         frappe.db.set_value(
             "Customer", self.school, {"custom_registration_date": today, "custom_wof_registration_date": today}
         )
-        self.assertTrue(self.upload("1,Asha,5,,Yes,Yes,No,No,No", replace=1)["success"])
+        self.assertTrue(self.upload("1,Ravi,5,,Yes,No,No,No,No")["success"])
         self.assertFalse(frappe.db.get_value("Customer", self.school, "custom_wof_registration_date"))
         # custom_registration_date is shared with the Chitrakala form and stays
         self.assertTrue(frappe.db.get_value("Customer", self.school, "custom_registration_date"))

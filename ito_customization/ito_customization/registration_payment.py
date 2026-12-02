@@ -19,6 +19,8 @@ from multi_company_razorpay.api import (
 PAGE = "ITO Registration"
 # Forms whose fee follows the school's saved student list (school_student_list.get_fee_basis).
 LIST_FEE_FORMS = (PAGE, "WOF Olympiad")
+# Self-reported offline payments: their invoice stays a draft until Accounts checks the payment.
+MANUAL_PAYMENT_MODES = ("Demand Draft (DD)", "NEFT/RTGS", "Cash Deposit", "QR Code / UPI")
 
 
 def _get_customer(customer=None):
@@ -170,7 +172,7 @@ def _get_razorpay_settings(form_name=None, customer=None):
     frappe.throw(_("No enabled Razorpay settings configured in the system."))
 
 
-def _find_registration_fee_invoice(customer, company, fee_item=None, form_name=None, lot_id=None):
+def _find_registration_fee_invoice(customer, company, fee_item=None, form_name=None, lot_id=None, open_only=False):
     if not fee_item:
         fee_item = _get_registration_fee_item(company=company, form_name=form_name, customer=customer)
     if not fee_item:
@@ -191,11 +193,98 @@ def _find_registration_fee_invoice(customer, company, fee_item=None, form_name=N
     for row in rows:
         if row.custom_payment_mode not in (None, "", "Pay Online (Razorpay)"):
             continue
+        # open_only: a draft or a submitted invoice still waiting for payment, never a paid one.
+        if open_only and row.docstatus == 1 and flt(row.outstanding_amount) <= 0:
+            continue
         if frappe.db.exists(
             "Sales Invoice Item", {"parent": row.name, "item_code": fee_item}
         ):
             return row
     return None
+
+
+def _list_started_on(customer):
+    """When the school first uploaded a student list this academic year, or None without a list.
+
+    Payments made before that were not for the list (older registration flows), so they do not count
+    toward it.
+    """
+    from ito_customization.ito_customization import school_student_list
+    from ito_customization.ito_customization.academic_year import academic_year_variants
+
+    year = school_student_list.resolve_academic_year(
+        frappe.db.get_value("Customer", customer, "custom_current_academic_year")
+    )
+    filters = {"school": customer, "registration_source": school_student_list.SOURCE_SCHOOL}
+    if year:
+        filters["academic_year"] = ["in", academic_year_variants(year)]
+    first = frappe.get_all("Registered Students", filters=filters, fields=["creation"], order_by="creation asc", limit=1)
+    return first[0].creation if first else None
+
+
+def _covered_fee_entries(customer, company, fee_item, exclude=None):
+    """Fee entries (student-subjects) of the school's list that are already paid for.
+
+    Counts the registration-fee invoices made since the list was first uploaded that are fully paid,
+    and offline payments the school has reported (draft invoices that Accounts has not checked yet).
+    Credit notes count negative, so a refund lowers the total. `exclude` leaves out the invoice being
+    updated.
+    """
+    since = _list_started_on(customer)
+    if not since:
+        return 0.0
+    rows = frappe.db.sql(
+        """select si.name, si.docstatus, si.outstanding_amount, si.custom_payment_mode, sum(sii.qty) as qty
+        from `tabSales Invoice` si
+        join `tabSales Invoice Item` sii on sii.parent = si.name and sii.parenttype = 'Sales Invoice'
+        where si.customer = %(customer)s and si.company = %(company)s and si.docstatus < 2
+            and si.creation >= %(since)s and sii.item_code = %(fee_item)s
+        group by si.name, si.docstatus, si.outstanding_amount, si.custom_payment_mode""",
+        {"customer": customer, "company": company, "since": since, "fee_item": fee_item},
+        as_dict=True,
+    )
+    covered = 0.0
+    for row in rows:
+        if row.name == exclude:
+            continue
+        paid = row.docstatus == 1 and flt(row.outstanding_amount) <= 0
+        reported = row.docstatus == 0 and row.custom_payment_mode in MANUAL_PAYMENT_MODES
+        if paid or reported:
+            covered += flt(row.qty)
+    return covered
+
+
+def list_fee_due(customer, company, fee_item, exclude=None):
+    """Fee entries still to pay for a school with a saved student list, or None without a list.
+
+    Students are only added to the list, so the school pays for what it added since its last payment,
+    never twice for a student it already paid for.
+    """
+    from ito_customization.ito_customization import school_student_list
+
+    basis = school_student_list.get_fee_basis(customer)
+    if not basis["has_list"]:
+        return None
+    return max(0, cint(basis["paid"]) - cint(_covered_fee_entries(customer, company, fee_item, exclude=exclude)))
+
+
+def _latest_paid_registration_invoice(customer, company, fee_item):
+    """The newest fully paid registration-fee invoice and its payment entry, for the paid status."""
+    for row in frappe.get_all(
+        "Sales Invoice",
+        filters={"customer": customer, "company": company, "docstatus": 1, "outstanding_amount": ["<=", 0]},
+        fields=["name"],
+        order_by="creation desc",
+    ):
+        if frappe.db.exists("Sales Invoice Item", {"parent": row.name, "item_code": fee_item}):
+            payment_entry = frappe.db.get_value(
+                "Payment Entry Reference",
+                {"reference_doctype": "Sales Invoice", "reference_name": row.name, "docstatus": 1},
+                "parent",
+                order_by="creation desc",
+            )
+            return row.name, payment_entry
+    return None, None
 
 
 def _get_completed_registration_payment(invoice, amount):
@@ -260,15 +349,26 @@ def initiate_registration_fee_payment(customer=None, free_registrations=0, form_
             min(cint(free_registrations), total_students_val),
         )
 
-        if form_name in LIST_FEE_FORMS:
-            # With a saved student list the fee basis is derived from it; whatever the browser sent
-            # for the totals or the free count is ignored.
-            from ito_customization.ito_customization import school_student_list
+        fee_item = _get_registration_fee_item(company=company, form_name=form_name, customer=customer)
+        if not fee_item:
+            frappe.throw(
+                _("Registration fee item is not configured for {0}.").format(form_name or PAGE)
+            )
 
-            basis = school_student_list.get_fee_basis(customer)
-            if basis["has_list"]:
-                total_students_val = basis["entries"]
-                free_registrations = basis["free"]
+        # With a saved student list the fee is derived from it on the server, and only the part not paid
+        # yet is charged; whatever the browser sent for the totals or the free count is ignored.
+        due = list_fee_due(customer, company, fee_item) if form_name in LIST_FEE_FORMS else None
+        if due is not None:
+            if due <= 0:
+                paid_invoice, paid_entry = _latest_paid_registration_invoice(customer, company, fee_item)
+                return {
+                    "already_paid": True,
+                    "paid": True,
+                    "sales_invoice": paid_invoice,
+                    "payment_entry": paid_entry,
+                }
+            total_students_val = due
+            free_registrations = 0
 
         rate = _get_registration_fee_rate("INR", form_name=form_name, customer=customer)
         if rate <= 0:
@@ -284,20 +384,16 @@ def initiate_registration_fee_payment(customer=None, free_registrations=0, form_
                 _("No outstanding registration fee to pay.")
             )
 
-        fee_item = _get_registration_fee_item(company=company, form_name=form_name, customer=customer)
-        if not fee_item:
-            frappe.throw(
-                _("Registration fee item is not configured for {0}.").format(form_name or PAGE)
-            )
-
         # ---------------------------------------------------------
         # Find existing registration fee invoice
         # ---------------------------------------------------------
+        # For a list fee, paid invoices stay as they are: only an open (unpaid) invoice is reused.
         existing = _find_registration_fee_invoice(
             customer,
             company,
             fee_item=fee_item,
             lot_id=new_lot_id,
+            open_only=due is not None,
         )
 
         if existing and existing.docstatus == 1:
@@ -796,14 +892,14 @@ def get_registration_fee_payment_status(customer=None, form_name=None, new_lot_i
         return {"paid": False}
 
     if form_name in LIST_FEE_FORMS:
-        # The fee follows the saved student list. An invoice for an older list no longer counts as paid.
-        from ito_customization.ito_customization import school_student_list
-
-        basis = school_student_list.get_fee_basis(customer)
-        if basis["has_list"]:
-            rate = _get_registration_fee_rate("INR", form_name=form_name, customer=customer)
-            if abs(flt(basis["paid"]) * flt(rate) - flt(invoice.net_total)) > 0.01:
+        # The fee follows the saved student list: it is paid when every fee entry of the list is paid for,
+        # across all payments since the list was uploaded. Students added later leave the difference to pay.
+        due = list_fee_due(customer, company, fee_item)
+        if due is not None:
+            if due > 0:
                 return {"paid": False}
+            paid_invoice, paid_entry = _latest_paid_registration_invoice(customer, company, fee_item)
+            return {"paid": True, "sales_invoice": paid_invoice, "payment_entry": paid_entry}
 
     payment_entry = _get_completed_registration_payment(invoice, flt(invoice.net_total))
     if not payment_entry and flt(invoice.outstanding_amount) <= 0:

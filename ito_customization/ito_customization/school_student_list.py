@@ -112,6 +112,7 @@ def get_session_school() -> frappe._dict:
             "custom_last_date_of_reg_2",
             "custom_is_wof",
             "custom_wof_registration_date",
+            "custom_review_window_deadline",
         ],
         as_dict=True,
     )
@@ -155,6 +156,22 @@ def is_locked(school) -> bool:
     if not deadline:
         return False
     return frappe.utils.getdate(frappe.utils.nowdate()) > frappe.utils.getdate(deadline)
+
+
+def is_review_window_open(school) -> bool:
+    """The review window: after the registration deadline, up to and including the review window
+    deadline day. The same rule the registration page uses to open its review mode."""
+    deadline = registration_deadline(school)
+    review = school.get("custom_review_window_deadline")
+    if not deadline or not review:
+        return False
+    today = frappe.utils.getdate(frappe.utils.nowdate())
+    return frappe.utils.getdate(deadline) < today <= frappe.utils.getdate(review)
+
+
+def can_edit_student_names(school) -> bool:
+    """ITO schools may correct their students' names from View Student List while the review window is open."""
+    return not school.is_wof and not school.is_lc and is_review_window_open(school)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -373,12 +390,36 @@ def parse_student_sheet(rows: list[list[str]], subjects: list[dict], is_lc: bool
     return result
 
 
+def _student_key(name, class_name, mobile) -> tuple:
+    """Same student: same name, class and mobile digits, however they were spaced or cased."""
+    return (" ".join(str(name or "").split()).upper(), str(class_name or ""), re.sub(r"\D", "", str(mobile or "")))
+
+
+def _saved_student_keys(school) -> set:
+    """Keys of the students the school has already uploaded (source School, still registered)."""
+    names = {row.name for row in _student_rows(school.name, school.academic_year) if row.source == SOURCE_SCHOOL}
+    if not names:
+        return set()
+    return {
+        _student_key(row.student_name, row["class"], row.mobile_number)
+        for row in frappe.get_all(
+            "Registered Students",
+            filters={"name": ["in", list(names)]},
+            fields=["student_name", "class", "mobile_number"],
+        )
+    }
+
+
 def _summarise_preview(parsed: dict, school) -> dict:
-    invalid = [row for row in parsed["rows"] if row["errors"]]
-    by_class = defaultdict(int)
+    """Uploads add to the saved list: a row matching a saved student is marked already_saved and skipped."""
+    saved = _saved_student_keys(school)
     for row in parsed["rows"]:
-        if not row["errors"]:
-            by_class[row["class"]] += 1
+        row["already_saved"] = not row["errors"] and _student_key(row["student_name"], row["class"], row["mobile"]) in saved
+    invalid = [row for row in parsed["rows"] if row["errors"]]
+    new = [row for row in parsed["rows"] if not row["errors"] and not row["already_saved"]]
+    by_class = defaultdict(int)
+    for row in new:
+        by_class[row["class"]] += 1
     return {
         "rows": parsed["rows"],
         "errors": parsed["errors"],
@@ -387,10 +428,12 @@ def _summarise_preview(parsed: dict, school) -> dict:
         "total_rows": len(parsed["rows"]),
         "valid_rows": len(parsed["rows"]) - len(invalid),
         "invalid_rows": len(invalid),
+        "new_rows": len(new),
+        "already_saved_rows": len(parsed["rows"]) - len(invalid) - len(new),
         "by_class": dict(sorted(by_class.items(), key=lambda item: class_sort_key(item[0]))),
-        "can_save": bool(parsed["rows"]) and not invalid and not parsed["errors"] and not is_locked(school),
+        "can_save": bool(new) and not invalid and not parsed["errors"] and not is_locked(school),
         "locked": is_locked(school),
-        "existing_students": count_school_students(school),
+        "existing_students": len(saved),
     }
 
 
@@ -632,7 +675,31 @@ def get_student_list_state():
         "academic_year": school.academic_year,
         "deadline": str(registration_deadline(school) or "") or None,
         "program": "wof" if school.is_wof else "lc" if school.is_lc else "ito",
+        **_fee_progress(school, derived),
     }
+
+
+def _fee_progress(school, derived: dict) -> dict:
+    """Fee entries earlier payments already cover and those still due, for ITO and WOF schools.
+
+    Students are only ever added, so the school pays for what it added since its last payment.
+    Little Champ has its own fee and gets neither field.
+    """
+    if school.is_lc or not derived["students"]:
+        return {}
+    from ito_customization.ito_customization import registration_payment as rp
+
+    form_name = "WOF Olympiad" if school.is_wof else rp.PAGE
+    try:
+        settings, _page = rp._get_razorpay_settings(form_name=form_name, customer=school.name)
+        fee_item = rp._get_registration_fee_item(company=settings.company, form_name=form_name, customer=school.name)
+    except Exception:
+        return {}
+    if not fee_item:
+        return {}
+    covered = cint(rp._covered_fee_entries(school.name, settings.company, fee_item))
+    return {"covered": min(covered, derived["paid"]), "due": max(0, derived["paid"] - covered)}
+
 
 
 @frappe.whitelist()
@@ -675,10 +742,12 @@ def preview_school_student_list(filedata=None, filename=None):
 
 @frappe.whitelist()
 def save_school_student_list(filedata=None, filename=None, replace=0):
-    """Validate the upload again on the server and save it as the school's student list.
+    """Validate the upload again on the server and add its new students to the school's list.
 
-    The file is re-read here rather than trusting a preview from the browser. An existing list is
-    replaced only when the school confirms (replace=1).
+    The file is re-read here rather than trusting a preview from the browser. Students already saved
+    (same name, class and mobile) are skipped, so a school can upload only its new students or its full
+    list again. Saved students are never removed or changed here. `replace` is accepted from older
+    browsers and ignored.
     """
     school = get_session_school()
     if is_locked(school):
@@ -687,22 +756,22 @@ def save_school_student_list(filedata=None, filename=None, replace=0):
     parsed = parse_student_sheet(read_sheet(filedata, filename), get_subject_columns(school), school.is_lc)
     preview = _summarise_preview(parsed, school)
     if not preview["can_save"]:
-        return {"success": False, "message": _("Fix the errors in the file before saving."), "preview": preview}
-
-    existing = preview["existing_students"]
-    if existing and not cint(replace):
-        return {"success": False, "needs_confirmation": True, "existing_students": existing}
+        if not parsed["errors"] and not preview["invalid_rows"] and preview["rows"] and not preview["new_rows"]:
+            message = _("Every student in this file is already saved. There is nothing new to add.")
+        else:
+            message = _("Fix the errors in the file before saving.")
+        return {"success": False, "message": message, "preview": preview}
 
     # Little Champ schools carry their code in custom_school_code.
     code = (school.custom_ito_school_code or (school.custom_school_code if school.is_lc else "") or "").strip().upper()
     if not code:
         frappe.throw(_("School Code is required before registering students."))
 
+    added = [row for row in parsed["rows"] if not row["errors"] and not row["already_saved"]]
     flags = frappe.flags.ignore_permissions
     frappe.flags.ignore_permissions = True
     try:
-        _retire_school_students(school)
-        for row in parsed["rows"]:
+        for row in added:
             student = frappe.new_doc("Registered Students")
             student.student_name = row["student_name"]
             student.school = school.name
@@ -728,27 +797,13 @@ def save_school_student_list(filedata=None, filename=None, replace=0):
     finally:
         frappe.flags.ignore_permissions = flags
 
-    return {"success": True, "students": len(parsed["rows"]), "state": get_student_list_state()}
-
-
-def _retire_school_students(school) -> None:
-    """Remove the school's previous list. A student who already has a roll number is kept but marked
-    not registered so hall tickets issued to that roll number stay traceable."""
-    names = frappe.get_all(
-        "Registered Students",
-        filters={
-            "school": school.name,
-            "registration_source": SOURCE_SCHOOL,
-            "academic_year": school.academic_year,
-            "not_registered": 0,
-        },
-        fields=["name", "roll_no"],
-    )
-    for row in names:
-        if row.roll_no:
-            frappe.db.set_value("Registered Students", row.name, "not_registered", 1)
-        else:
-            frappe.delete_doc("Registered Students", row.name, force=True, ignore_permissions=True)
+    return {
+        "success": True,
+        "added": len(added),
+        "skipped": preview["already_saved_rows"],
+        "students": count_school_students(school),
+        "state": get_student_list_state(),
+    }
 
 
 @frappe.whitelist()
@@ -785,6 +840,17 @@ def get_school_student_list(filters=None):
         "not_recorded": sum(1 for s in rows if s["source"] not in SOURCE_LABELS),
         "total": len(rows),
     }
+    can_edit = can_edit_student_names(school)
+    if can_edit and rows:
+        changes = dict(
+            frappe.db.sql(
+                """select student, count(*) from `tabStudent Name Change Log`
+                where student in %(names)s group by student""",
+                {"names": tuple(s["name"] for s in rows)},
+            )
+        )
+        for student in rows:
+            student["name_changes"] = cint(changes.get(student["name"]))
     classes = sorted({s["class"] for s in rows if s["class"]}, key=class_sort_key)
     subjects = sorted({abbr for s in rows for abbr in s["subjects"]})
 
@@ -803,4 +869,75 @@ def get_school_student_list(filters=None):
         "filters": {"classes": classes, "subjects": subjects, "sources": list(SOURCE_LABELS)},
         # WOF has no Student Portal link yet.
         "show_link": not school.is_wof,
+        # During the review window an ITO school may correct student names; each change is logged.
+        "can_edit_names": can_edit,
+        "review_window_deadline": str(school.custom_review_window_deadline or "") or None,
     }
+
+
+def _school_student(school, student: str):
+    """A student of the logged-in school for its current year, or a PermissionError."""
+    if not student or student not in {row.name for row in _student_rows(school.name, school.academic_year)}:
+        frappe.throw(_("This student is not in your school's list."), frappe.PermissionError)
+    return frappe.get_doc("Registered Students", student)
+
+
+@frappe.whitelist(methods=["POST"])
+def update_student_name(student=None, student_name=None):
+    """Correct one student's name during the review window. Only the name changes, and the change
+    is logged with the old and the new name."""
+    school = get_session_school()
+    if not can_edit_student_names(school):
+        frappe.throw(_("Student names can only be changed while the review window is open."))
+
+    new_name = " ".join(str(student_name or "").split()).upper()
+    if not new_name:
+        frappe.throw(_("Student name is required."))
+    if len(new_name) > 100:
+        frappe.throw(_("Student name is longer than 100 characters."))
+
+    doc = _school_student(school, student)
+    old_name = doc.student_name or ""
+    if new_name == " ".join(old_name.split()).upper():
+        frappe.throw(_("The new name is the same as the current name."))
+
+    doc.student_name = new_name
+    doc.flags.ignore_permissions = True
+    doc.save(ignore_permissions=True)
+    # The saved name, after any site-wide name formatting.
+    saved_name = frappe.db.get_value("Registered Students", doc.name, "student_name")
+
+    frappe.get_doc(
+        {
+            "doctype": "Student Name Change Log",
+            "student": doc.name,
+            "school": school.name,
+            "old_name": old_name,
+            "new_name": saved_name,
+            "changed_by": frappe.session.user,
+            "changed_on": frappe.utils.now_datetime(),
+        }
+    ).insert(ignore_permissions=True)
+
+    return {
+        "student": doc.name,
+        "student_name": saved_name,
+        "name_changes": frappe.db.count("Student Name Change Log", {"student": doc.name}),
+    }
+
+
+@frappe.whitelist()
+def get_student_name_log(student=None):
+    """Every name change of one of the school's students, oldest first."""
+    school = get_session_school()
+    doc = _school_student(school, student)
+    entries = frappe.get_all(
+        "Student Name Change Log",
+        filters={"student": doc.name},
+        fields=["old_name", "new_name", "changed_on", "changed_by"],
+        order_by="changed_on asc, creation asc",
+    )
+    for entry in entries:
+        entry["changed_by_name"] = frappe.utils.get_fullname(entry.changed_by) if entry.changed_by else ""
+        entry["changed_on"] = str(entry.changed_on or "")
+    return {"student": doc.name, "student_name": doc.student_name, "entries": entries}
