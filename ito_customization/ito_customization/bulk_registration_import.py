@@ -41,6 +41,7 @@ import re
 
 import frappe
 from frappe import _
+from dateutil import parser as date_parser
 from frappe.utils import cint, get_datetime, getdate, now_datetime, strip_html, validate_email_address
 
 from ito_customization.ito_customization.doc_events.customer import STATE_NAME_TO_CODE
@@ -275,7 +276,8 @@ def _load_sheet(file_url: str):
 	from openpyxl import load_workbook
 
 	file_doc = frappe.get_doc("File", {"file_url": file_url})
-	workbook = load_workbook(io.BytesIO(file_doc.get_content()), data_only=True)
+	# read_only streams the sheet, much faster for big files; it cannot edit, which is not needed here.
+	workbook = load_workbook(io.BytesIO(file_doc.get_content()), data_only=True, read_only=True)
 	sheet = next(
 		(ws for ws in workbook.worksheets if "REGISTRATION" in ws.title.upper()), workbook.worksheets[0]
 	)
@@ -310,21 +312,28 @@ def read_records(file_url: str) -> list[dict]:
 	"""Parse the registration sheet into one record per school row."""
 	from openpyxl.utils import get_column_letter
 
-	_wb, sheet = _load_sheet(file_url)
-	rows = [list(row) for row in sheet.iter_rows(values_only=True)]
+	workbook, sheet = _load_sheet(file_url)
+	try:
+		rows = [list(row) for row in sheet.iter_rows(values_only=True)]
+	finally:
+		workbook.close()
 	header_at, columns = _header_layout(rows)
 
-	letters = [get_column_letter(i + 1) for i in range(len(columns))]
+	# Paths and labels are the same for every row, so they are worked out once per column.
+	used = [
+		(col, spec, spec_path(spec), spec_label(spec), get_column_letter(col + 1))
+		for col, spec in enumerate(columns)
+		if spec is not None
+	]
 	records = []
 	for offset, row in enumerate(rows[header_at + 3 :]):
 		row_no = header_at + 4 + offset
 		record = _empty_record(row_no)
-		for col, (spec, value) in enumerate(zip(columns, row)):
-			if spec is None:
-				continue
-			path = spec_path(spec)
-			record["cells"][path] = f"{letters[col]}{row_no}"
-			record["labels"][path] = spec_label(spec)
+		width = len(row)
+		for col, spec, path, label, letter in used:
+			record["cells"][path] = f"{letter}{row_no}"
+			record["labels"][path] = label
+			value = row[col] if col < width else None
 			if value is None or _text(value) == "":
 				continue
 			_put_value(record, spec, value)
@@ -439,6 +448,7 @@ def build_context(exam_detail: str) -> frappe._dict:
 		classes=set(frappe.get_all("Class", pluck="name")),
 		states={name.lower(): name for name in STATE_NAME_TO_CODE},
 		codes_seen=set(),
+		book_matches={},  # (book type, column header, class) -> (subject, field) or None
 		slot_use={},  # (subject, letter) -> number of schools, for the schedule gap check
 	)
 
@@ -517,15 +527,28 @@ def suggest_state(value, ctx) -> str | None:
 	return ctx.states[match[0]] if match else None
 
 
-def _mobile(value):
-	"""(normalized mobile, error text) for a mobile cell."""
-	digits = re.sub(r"\D", "", _text(value))
+def _ten_digits(text):
+	digits = re.sub(r"\D", "", text)
 	if len(digits) == 12 and digits.startswith("91"):
 		digits = digits[2:]
 	elif len(digits) == 11 and digits.startswith("0"):
 		digits = digits[1:]
-	if len(digits) != 10:
-		return None, _("{0} is not a 10-digit mobile number").format(_text(value))
+	return digits if len(digits) == 10 else None
+
+
+def _mobile(value):
+	"""(normalized mobile, error text) for a mobile cell.
+
+	+91 is added to every number. A cell with several numbers (9876543210/9123456789) keeps the
+	first valid one, and a cell with only zeros, dashes or dots (0, -) counts as empty."""
+	text = _text(value)
+	if not re.sub(r"[\s0.\-]", "", text):
+		return None, None
+	digits = _ten_digits(text) or next(
+		(d for d in map(_ten_digits, re.split(r"[/,;&|]|\s{2,}|\bor\b", text, flags=re.I)) if d), None
+	)
+	if not digits:
+		return None, _("{0} is not a 10-digit mobile number").format(text)
 	return f"+91 {digits}", None  # Phone fields need the country code, stored as the portal does
 
 
@@ -534,9 +557,14 @@ def _date(value):
 		return value.date()
 	if isinstance(value, datetime.date):
 		return value
+	text = _text(value)
+	if not text:
+		return None
+	# dateutil directly: frappe's getdate shows an "Invalid Date" pop-up for each bad cell,
+	# while here a bad date is only a warning on its row.
 	try:
-		return getdate(_text(value), parse_day_first=True)
-	except Exception:
+		return date_parser.parse(text, dayfirst=True).date()
+	except (ValueError, OverflowError):
 		return None
 
 
@@ -681,7 +709,7 @@ def _check_staff(record, ctx, clean, issues):
 			subject = "Overall Coordinator"
 		else:
 			subject = ctx.subject_by_key.get(subject_key(role) or "")
-		if not subject or not frappe.db.exists("School Subject", subject):
+		if not subject or subject not in ctx.book_subjects:
 			issues.warning(
 				"staff", _("no School Subject matches this role, the teacher is not saved"), path("name"),
 				action={"type": "create_subject", "header": role, "key": subject_key(role) or ""},
@@ -784,12 +812,21 @@ def _book_subject_candidates(header: str, ctx) -> list[str]:
 
 
 def _resolve_book(book_type, header, class_name, ctx):
-	"""(subject, Books Selection field) a book column refers to, or None when no item is set."""
-	for subject in _book_subject_candidates(header, ctx):
-		for field in BOOK_FIELDS[book_type]:
-			if class_name in ctx.book_classes.get(subject, {}).get(field, ()):
-				return subject, field
-	return None
+	"""(subject, Books Selection field) a book column refers to, or None when no item is set.
+
+	Every school row has the same book columns, so each column is matched once per check."""
+	key = (book_type, header, class_name)
+	if key not in ctx.book_matches:
+		ctx.book_matches[key] = next(
+			(
+				(subject, field)
+				for subject in _book_subject_candidates(header, ctx)
+				for field in BOOK_FIELDS[book_type]
+				if class_name in ctx.book_classes.get(subject, {}).get(field, ())
+			),
+			None,
+		)
+	return ctx.book_matches[key]
 
 
 def _check_books(cells: list[dict], ctx, issues) -> list[dict]:

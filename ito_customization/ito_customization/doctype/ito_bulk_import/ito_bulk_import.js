@@ -7,12 +7,15 @@ const ITO_IMPORT_COLORS = {
 };
 const ITO_ROW_COLORS = { Valid: "green", Error: "red", Imported: "blue", Failed: "red", Reverted: "gray" };
 const ITO_IMPORT_API = "ito_customization.ito_customization.bulk_registration_import";
+const ITO_FORM_API = "ito_customization.ito_customization.doctype.ito_bulk_import.ito_bulk_import";
+const ITO_PAGE_LENGTH = 50;
 
 frappe.ui.form.on("ITO Bulk Import", {
 	setup(frm) {
 		frm.set_query("exam_detail", () => ({ filters: { docstatus: 1, is_little_champ: 0 } }));
 		frm.set_query("customer", () => ({ filters: { custom_customer_category: "School Customer" } }));
 		frm.ito_filter = "All";
+		frm.ito_start = 0;
 	},
 
 	refresh(frm) {
@@ -31,17 +34,20 @@ frappe.ui.form.on("ITO Bulk Import", {
 });
 
 const ito_import = {
-	rows(frm) {
-		return (frm.doc.rows || []).map((r) => {
-			let details = {};
-			try { details = JSON.parse(r.details || "{}"); } catch (e) { details = {}; }
-			return Object.assign({}, r, { d: details });
-		});
+	// The form does not hold the rows (a big sheet is too large to send back and forth).
+	// The server gives the counts on load, and the rows come a page at a time from get_rows.
+	stats(frm) {
+		const st = (frm.doc.__onload || {}).row_stats || {};
+		return { counts: st.counts || {}, fixes: st.fixes || 0 };
 	},
 
 	call(frm, method, args, message) {
-		return frm.call({ doc: frm.doc, method, args, freeze: true, freeze_message: message || __("Checking the file...") })
-			.then(() => frm.reload_doc());
+		return frappe.call({
+			method: `${ITO_FORM_API}.run_action`,
+			args: { name: frm.doc.name, action: method, args: args || {} },
+			freeze: true,
+			freeze_message: message || __("Checking the file..."),
+		}).then(() => frm.reload_doc());
 	},
 
 	download(method, args) {
@@ -50,7 +56,7 @@ const ito_import = {
 
 	add_buttons(frm) {
 		const running = ["Queued", "In Progress"].includes(frm.doc.status);
-		const rows = ito_import.rows(frm);
+		const { counts, fixes } = ito_import.stats(frm);
 
 		if (frm.doc.exam_detail) {
 			const dl = __("Download");
@@ -60,7 +66,7 @@ const ito_import = {
 				ito_import.download("download_prefilled", Object.assign(
 					{ exam_detail: frm.doc.exam_detail }, frm.doc.customer ? { customer: frm.doc.customer } : {}
 				)), dl);
-			if (!frm.is_new() && rows.some((r) => ["Error", "Failed"].includes(r.status))) {
+			if (!frm.is_new() && counts.Errors) {
 				frm.add_custom_button(__("Rows to Fix (Excel)"), () =>
 					ito_import.download("download_errors", { import_name: frm.doc.name }), dl);
 			}
@@ -71,15 +77,13 @@ const ito_import = {
 		frm.add_custom_button(frm.doc.status === "Draft" ? __("Validate") : __("Check Again"), () =>
 			ito_import.call(frm, "validate_file"));
 
-		const fixes = rows.filter((r) => r.status !== "Imported")
-			.reduce((n, r) => n + (r.d.issues || []).filter((i) => i.fix).length, 0);
 		if (fixes) {
 			frm.add_custom_button(__("Apply {0} Suggested Fixes", [fixes]), () =>
 				frappe.confirm(__("Apply all {0} suggested fixes and check again?", [fixes]), () =>
 					ito_import.call(frm, "apply_all_fixes")));
 		}
 
-		const valid = rows.filter((r) => r.status === "Valid").length;
+		const valid = counts.Ready || 0;
 		if (frm.doc.status !== "Draft" && valid) {
 			frm.add_custom_button(__("Start Import"), () => {
 				let msg = __("Import {0} schools? Rows with errors are skipped.", [valid]);
@@ -90,7 +94,7 @@ const ito_import = {
 			}).addClass("btn-primary");
 		}
 
-		const imported = rows.filter((r) => r.status === "Imported").length;
+		const imported = counts.Imported || 0;
 		if (imported) {
 			frm.add_custom_button(__("Revert Import"), () =>
 				frappe.confirm(
@@ -104,52 +108,69 @@ const ito_import = {
 
 	render(frm) {
 		const wrapper = frm.get_field("rows_html").$wrapper;
-		const rows = ito_import.rows(frm);
-		if (!rows.length) {
+		const { counts } = ito_import.stats(frm);
+		if (frm.is_new() || !counts.All) {
 			wrapper.html(`<div class="text-muted">${__("Attach the sheet and click Validate to see the schools here.")}</div>`);
 			return;
 		}
-		const filters = {
-			All: () => true,
-			Ready: (r) => r.status === "Valid",
-			Warnings: (r) => (r.d.issues || []).some((i) => i.level === "warning"),
-			Errors: (r) => ["Error", "Failed"].includes(r.status),
-			New: (r) => r.d.preview && r.d.preview.is_new,
-			Updates: (r) => r.d.preview && !r.d.preview.is_new,
-			Imported: (r) => r.status === "Imported",
-			Reverted: (r) => r.status === "Reverted",
-		};
-		const bar = Object.keys(filters).map((name) => {
-			const n = rows.filter(filters[name]).length;
+		const names = ["All", "Ready", "Warnings", "Errors", "New", "Updates", "Imported", "Reverted"];
+		const bar = names.map((name) => {
+			const n = counts[name] || 0;
 			if (!n && !["All", "Ready", "Errors"].includes(name)) return "";
 			const active = frm.ito_filter === name ? "btn-primary" : "btn-default";
 			return `<button class="btn btn-xs ${active} ito-filter" data-filter="${name}" style="margin:0 4px 4px 0">${__(name)} (${n})</button>`;
 		}).join("");
-
-		const shown = rows.filter(filters[frm.ito_filter] || filters.All);
 		wrapper.html(`
 			<div class="ito-import">
 				<div style="margin-bottom:8px">${bar}</div>
-				${shown.map((r) => ito_import.card(frm, r)).join("") || `<div class="text-muted">${__("No schools in this filter.")}</div>`}
+				<div class="ito-cards"><div class="text-muted">${__("Loading...")}</div></div>
 			</div>`);
-
 		wrapper.find(".ito-filter").on("click", function () {
 			frm.ito_filter = $(this).data("filter");
+			frm.ito_start = 0;
 			ito_import.render(frm);
 		});
-		wrapper.find(".ito-toggle").on("click", function () {
+
+		const token = (frm.ito_token = (frm.ito_token || 0) + 1);
+		frappe.call({
+			method: `${ITO_FORM_API}.get_rows`,
+			args: { name: frm.doc.name, filter: frm.ito_filter, start: frm.ito_start || 0, page_length: ITO_PAGE_LENGTH },
+		}).then((r) => {
+			if (token !== frm.ito_token) return;
+			ito_import.render_page(frm, wrapper.find(".ito-cards"), r.message || { total: 0, rows: [] });
+		});
+	},
+
+	render_page(frm, box, page) {
+		const rows = page.rows || [];
+		const start = Math.min(frm.ito_start || 0, Math.max(page.total - 1, 0));
+		const pager = page.total > ITO_PAGE_LENGTH ? `
+			<div style="display:flex;align-items:center;gap:8px;margin:4px 0 8px">
+				<button class="btn btn-xs btn-default ito-page" data-step="-1" ${start ? "" : "disabled"}>${__("Previous")}</button>
+				<span class="text-muted small">${__("Schools {0} to {1} of {2}", [start + 1, start + rows.length, page.total])}</span>
+				<button class="btn btn-xs btn-default ito-page" data-step="1" ${start + rows.length < page.total ? "" : "disabled"}>${__("Next")}</button>
+			</div>` : "";
+		box.html(rows.length
+			? pager + rows.map((r) => ito_import.card(frm, r)).join("") + pager
+			: `<div class="text-muted">${__("No schools in this filter.")}</div>`);
+
+		box.find(".ito-page").on("click", function () {
+			frm.ito_start = Math.max(0, start + $(this).data("step") * ITO_PAGE_LENGTH);
+			ito_import.render(frm);
+		});
+		box.find(".ito-toggle").on("click", function () {
 			$(this).closest(".ito-card").find(".ito-body").toggle();
 		});
-		wrapper.find(".ito-fix").on("click", function () {
+		box.find(".ito-fix").on("click", function () {
 			const row = rows.find((r) => r.row_no == $(this).data("row"));
 			const issue = row.d.issues[$(this).data("issue")];
 			ito_import.call(frm, "save_corrections", { row_no: row.row_no, corrections: { [issue.path]: issue.fix } });
 		});
-		wrapper.find(".ito-action").on("click", function () {
+		box.find(".ito-action").on("click", function () {
 			const row = rows.find((r) => r.row_no == $(this).data("row"));
 			ito_import.action(frm, row.d.issues[$(this).data("issue")].action);
 		});
-		wrapper.find(".ito-edit").on("click", function () {
+		box.find(".ito-edit").on("click", function () {
 			ito_import.edit(frm, rows.find((r) => r.row_no == $(this).data("row")));
 		});
 	},
