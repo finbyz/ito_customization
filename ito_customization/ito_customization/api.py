@@ -792,9 +792,12 @@ def create_or_update_teachers(coordinators, customer_name, skipped=None):
 		"cio": "Commerce Olympiad (CIO)"
 	}
 
-	ensure_subject_exists("Principal")
-	for subject_name in subject_map.values():
-		ensure_subject_exists(subject_name)
+	if skipped is None:
+		# The portal path creates missing subjects. The bulk import (skipped given) never creates
+		# masters: a School Subject needs an abbreviation, and creating one by name only fails.
+		ensure_subject_exists("Principal")
+		for subject_name in subject_map.values():
+			ensure_subject_exists(subject_name)
 
 	# Old rows are removed when customer.save() runs
 	customer.set("custom_school_teacher_details", [])
@@ -825,7 +828,13 @@ def create_or_update_teachers(coordinators, customer_name, skipped=None):
 		if not subject:
 			subject = role_text or "Other"
 
-		ensure_subject_exists(subject)
+		if skipped is None:
+			ensure_subject_exists(subject)
+		elif not frappe.db.exists("School Subject", subject):
+			skipped.append(
+				f"{coordinator.get('name')} ({subject}): there is no School Subject {subject}, not saved"
+			)
+			continue
 
 		teacher_email = (coordinator.get("email") or "").strip().lower()
 		person = (coordinator.get("name") or "").strip()
