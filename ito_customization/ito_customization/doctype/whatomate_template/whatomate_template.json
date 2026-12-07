@@ -1,0 +1,198 @@
+{
+ "actions": [],
+ "creation": "2026-12-07 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "template_name",
+  "display_name",
+  "language",
+  "column_break_main",
+  "status",
+  "category",
+  "active",
+  "section_content",
+  "preview_html",
+  "header_type",
+  "header_text",
+  "body",
+  "footer",
+  "buttons",
+  "section_variables",
+  "variables",
+  "placeholder_guide",
+  "section_sync",
+  "whatomate_id",
+  "column_break_sync",
+  "last_synced_on"
+ ],
+ "links": [],
+ "modified": "2026-12-07 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "ITO Customization",
+ "owner": "Administrator",
+ "row_format": "Dynamic",
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "name": "Whatomate Template",
+ "autoname": "format:{template_name}-{language}",
+ "title_field": "template_name",
+ "show_title_field_in_link": 0,
+ "search_fields": "display_name,language,category",
+ "description": "WhatsApp templates synced from Whatomate. Only the variable values are edited here.",
+ "fields": [
+  {
+   "fieldname": "template_name",
+   "fieldtype": "Data",
+   "label": "Template Name",
+   "reqd": 1,
+   "read_only": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "display_name",
+   "fieldtype": "Data",
+   "label": "Display Name",
+   "read_only": 1
+  },
+  {
+   "fieldname": "language",
+   "fieldtype": "Data",
+   "label": "Language",
+   "reqd": 1,
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "column_break_main",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Data",
+   "label": "Status",
+   "read_only": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "category",
+   "fieldtype": "Data",
+   "label": "Category",
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "active",
+   "fieldtype": "Check",
+   "label": "Active",
+   "default": "1",
+   "read_only": 1,
+   "in_list_view": 1,
+   "description": "Turned off when the template is no longer approved in Whatomate."
+  },
+  {
+   "fieldname": "section_content",
+   "fieldtype": "Section Break",
+   "label": "Content"
+  },
+  {
+   "fieldname": "preview_html",
+   "fieldtype": "HTML",
+   "label": "Preview"
+  },
+  {
+   "fieldname": "header_type",
+   "fieldtype": "Data",
+   "label": "Header Type",
+   "read_only": 1
+  },
+  {
+   "fieldname": "header_text",
+   "fieldtype": "Small Text",
+   "label": "Header",
+   "read_only": 1
+  },
+  {
+   "fieldname": "body",
+   "fieldtype": "Text",
+   "label": "Body",
+   "read_only": 1
+  },
+  {
+   "fieldname": "footer",
+   "fieldtype": "Small Text",
+   "label": "Footer",
+   "read_only": 1
+  },
+  {
+   "fieldname": "buttons",
+   "fieldtype": "Code",
+   "label": "Buttons",
+   "options": "JSON",
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_variables",
+   "fieldtype": "Section Break",
+   "label": "Variable Values",
+   "description": "Set once. They fill the template for every registration. They can be changed when sending."
+  },
+  {
+   "fieldname": "variables",
+   "fieldtype": "Table",
+   "label": "Variables",
+   "options": "Whatomate Template Variable"
+  },
+  {
+   "fieldname": "placeholder_guide",
+   "fieldtype": "HTML",
+   "label": "Placeholder Guide"
+  },
+  {
+   "fieldname": "section_sync",
+   "fieldtype": "Section Break",
+   "label": "Sync",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "whatomate_id",
+   "fieldtype": "Data",
+   "label": "Whatomate ID",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_sync",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "last_synced_on",
+   "fieldtype": "Datetime",
+   "label": "Last Synced On",
+   "read_only": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "print": 1,
+   "report": 1,
+   "export": 1,
+   "share": 1
+  },
+  {
+   "role": "ITO Event Manager",
+   "read": 1,
+   "write": 1,
+   "report": 1,
+   "export": 1
+  }
+ ]
+}

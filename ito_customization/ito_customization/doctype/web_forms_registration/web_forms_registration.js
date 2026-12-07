@@ -12,6 +12,11 @@ frappe.ui.form.on("Web Forms Registration", {
 		render_linked_records(frm);
 
 		add_send_buttons(frm);
+		frm.add_custom_button(
+			__("WhatsApp"),
+			() => ito_whatsapp.open_send_dialog({ mode: "registration", docname: frm.doc.name }),
+			__("Send")
+		);
 		listen_for_pdf(frm);
 	},
 });

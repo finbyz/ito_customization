@@ -1,0 +1,213 @@
+{
+ "actions": [],
+ "creation": "2026-12-07 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "status",
+  "template",
+  "phone",
+  "recipient_name",
+  "column_break_main",
+  "reference_doctype",
+  "reference_name",
+  "event",
+  "section_detail",
+  "params",
+  "error",
+  "column_break_detail",
+  "message_id",
+  "sent_by",
+  "sent_on",
+  "section_header",
+  "header_source",
+  "print_format",
+  "column_break_header",
+  "header_file",
+  "header_file_name",
+  "section_response",
+  "response"
+ ],
+ "links": [],
+ "modified": "2026-12-07 18:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "ITO Customization",
+ "owner": "Administrator",
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "name": "Whatomate Message Log",
+ "autoname": "format:WA-LOG-{YYYY}-{#####}",
+ "in_create": 1,
+ "description": "One row per WhatsApp message sent (or skipped) through Whatomate.",
+ "fields": [
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "Queued\nSent\nFailed\nSkipped",
+   "default": "Queued",
+   "read_only": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "template",
+   "fieldtype": "Link",
+   "label": "Template",
+   "options": "Whatomate Template",
+   "read_only": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "phone",
+   "fieldtype": "Data",
+   "label": "Phone",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "recipient_name",
+   "fieldtype": "Data",
+   "label": "Recipient",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_main",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "reference_doctype",
+   "fieldtype": "Link",
+   "label": "Reference Type",
+   "options": "DocType",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reference_name",
+   "fieldtype": "Dynamic Link",
+   "label": "Reference",
+   "options": "reference_doctype",
+   "read_only": 1,
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "event",
+   "fieldtype": "Link",
+   "label": "Event",
+   "options": "ITO Event",
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "section_detail",
+   "fieldtype": "Section Break",
+   "label": "Details"
+  },
+  {
+   "fieldname": "params",
+   "fieldtype": "Code",
+   "label": "Variables Sent",
+   "options": "JSON",
+   "read_only": 1
+  },
+  {
+   "fieldname": "error",
+   "fieldtype": "Small Text",
+   "label": "Reason / Error",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_detail",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "message_id",
+   "fieldtype": "Data",
+   "label": "Whatomate Message ID",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sent_by",
+   "fieldtype": "Link",
+   "label": "Sent By",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sent_on",
+   "fieldtype": "Datetime",
+   "label": "Sent On",
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_header",
+   "fieldtype": "Section Break",
+   "label": "Header File",
+   "collapsible": 1,
+   "depends_on": "eval:doc.header_source"
+  },
+  {
+   "fieldname": "header_source",
+   "fieldtype": "Select",
+   "label": "Header File Source",
+   "options": "\nDocument PDF\nFile",
+   "read_only": 1
+  },
+  {
+   "fieldname": "print_format",
+   "fieldtype": "Link",
+   "label": "Print Format",
+   "options": "Print Format",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_header",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "header_file",
+   "fieldtype": "Data",
+   "label": "Header File URL",
+   "read_only": 1
+  },
+  {
+   "fieldname": "header_file_name",
+   "fieldtype": "Data",
+   "label": "Header File Name",
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_response",
+   "fieldtype": "Section Break",
+   "label": "Response",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "response",
+   "fieldtype": "Code",
+   "label": "Response",
+   "options": "JSON",
+   "read_only": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "delete": 1,
+   "report": 1,
+   "export": 1
+  },
+  {
+   "role": "ITO Event Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1
+  }
+ ]
+}

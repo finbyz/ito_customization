@@ -1,0 +1,92 @@
+{
+ "actions": [],
+ "creation": "2026-12-07 18:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "links": [],
+ "modified": "2026-12-07 18:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "ITO Customization",
+ "owner": "Administrator",
+ "row_format": "Dynamic",
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "name": "Whatomate Enabled DocType",
+ "istable": 1,
+ "editable_grid": 1,
+ "fields": [
+  {
+   "fieldname": "document_type",
+   "fieldtype": "Link",
+   "label": "Document Type",
+   "options": "DocType",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 3,
+   "description": "The form that gets a Send WhatsApp button, e.g. Lead, Customer, Teacher."
+  },
+  {
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Enabled",
+   "default": "1",
+   "in_list_view": 1,
+   "columns": 1
+  },
+  {
+   "fieldname": "mobile_field",
+   "fieldtype": "Data",
+   "label": "Mobile Number Field",
+   "in_list_view": 1,
+   "columns": 2,
+   "description": "The field that holds the WhatsApp number. Leave it empty and it is found when you save."
+  },
+  {
+   "fieldname": "default_template",
+   "fieldtype": "Link",
+   "label": "Default Template",
+   "options": "Whatomate Template",
+   "in_list_view": 1,
+   "columns": 3,
+   "description": "Picked for you when the dialog opens. The user can change it."
+  },
+  {
+   "fieldname": "column_break_opts",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "use_contacts",
+   "fieldtype": "Check",
+   "label": "Also Offer Linked Contacts' Numbers",
+   "default": "1",
+   "description": "For example a Customer's contacts. The user picks who gets the message."
+  },
+  {
+   "fieldname": "attach_pdf",
+   "fieldtype": "Check",
+   "label": "Allow Attaching the Document PDF",
+   "default": "0",
+   "description": "For templates with a document header: the record's PDF is sent as the header."
+  },
+  {
+   "fieldname": "print_format",
+   "fieldtype": "Link",
+   "label": "PDF Print Format",
+   "options": "Print Format",
+   "depends_on": "attach_pdf",
+   "description": "Leave empty for the standard print format."
+  }
+ ],
+ "permissions": [],
+ "field_order": [
+  "document_type",
+  "enabled",
+  "mobile_field",
+  "default_template",
+  "column_break_opts",
+  "use_contacts",
+  "attach_pdf",
+  "print_format"
+ ]
+}

@@ -1,0 +1,130 @@
+{
+ "actions": [],
+ "creation": "2026-12-07 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "enabled",
+  "base_url",
+  "api_key",
+  "column_break_conn",
+  "account_name",
+  "default_country_code",
+  "section_sync",
+  "auto_sync",
+  "column_break_sync",
+  "last_synced_on",
+  "last_sync_result",
+  "section_doctypes",
+  "enabled_doctypes"
+ ],
+ "links": [],
+ "modified": "2026-12-07 18:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "ITO Customization",
+ "owner": "Administrator",
+ "row_format": "Dynamic",
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "name": "Whatomate Settings",
+ "issingle": 1,
+ "description": "Connection to Whatomate (WhatsApp).",
+ "fields": [
+  {
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Enabled",
+   "default": "0"
+  },
+  {
+   "fieldname": "base_url",
+   "fieldtype": "Data",
+   "label": "Whatomate URL",
+   "options": "URL",
+   "description": "For example https://connect.itointernal.com",
+   "mandatory_depends_on": "enabled"
+  },
+  {
+   "fieldname": "api_key",
+   "fieldtype": "Password",
+   "label": "API Key",
+   "length": 512,
+   "description": "Created by a Whatomate admin. Paste it here only, never in email or chat.",
+   "mandatory_depends_on": "enabled"
+  },
+  {
+   "fieldname": "column_break_conn",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "account_name",
+   "fieldtype": "Data",
+   "label": "WhatsApp Account",
+   "default": "ITO - 3066",
+   "description": "The account name exactly as shown in Whatomate.",
+   "mandatory_depends_on": "enabled"
+  },
+  {
+   "fieldname": "default_country_code",
+   "fieldtype": "Data",
+   "label": "Default Country Code",
+   "default": "91",
+   "description": "Added in front of 10-digit mobile numbers. Digits only, no +."
+  },
+  {
+   "fieldname": "section_sync",
+   "fieldtype": "Section Break",
+   "label": "Template Sync"
+  },
+  {
+   "fieldname": "auto_sync",
+   "fieldtype": "Check",
+   "label": "Sync Templates Every Hour",
+   "default": "1"
+  },
+  {
+   "fieldname": "column_break_sync",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "last_synced_on",
+   "fieldtype": "Datetime",
+   "label": "Last Synced On",
+   "read_only": 1
+  },
+  {
+   "fieldname": "last_sync_result",
+   "fieldtype": "Small Text",
+   "label": "Last Sync Result",
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_doctypes",
+   "fieldtype": "Section Break",
+   "label": "Send WhatsApp From",
+   "description": "Each document type listed here gets a WhatsApp button on its form. Users then pick the person, the template and check the message before it goes. Campaigns stay in Whatomate."
+  },
+  {
+   "fieldname": "enabled_doctypes",
+   "fieldtype": "Table",
+   "label": "Document Types",
+   "options": "Whatomate Enabled DocType"
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "print": 1,
+   "email": 1,
+   "share": 1
+  },
+  {
+   "role": "ITO Event Manager",
+   "read": 1
+  }
+ ]
+}

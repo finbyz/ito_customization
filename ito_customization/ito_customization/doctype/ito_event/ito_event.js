@@ -48,6 +48,9 @@ frappe.ui.form.on("ITO Event", {
 		render_overview(frm);
 
 		frm.add_custom_button(__("Preview Output"), () => open_preview(frm));
+		frm.add_custom_button(__("Send WhatsApp Notification"), () =>
+			ito_whatsapp.open_send_dialog({ mode: "event", event: frm.doc.name })
+		);
 		frm.add_custom_button(__("Registrations"), () =>
 			frappe.set_route("List", "Web Forms Registration", { event: frm.doc.name })
 		);

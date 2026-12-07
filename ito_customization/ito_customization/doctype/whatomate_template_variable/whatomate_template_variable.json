@@ -1,0 +1,51 @@
+{
+ "actions": [],
+ "creation": "2026-12-07 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "variable",
+  "sample_value",
+  "value"
+ ],
+ "links": [],
+ "modified": "2026-12-07 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "ITO Customization",
+ "owner": "Administrator",
+ "row_format": "Dynamic",
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "name": "Whatomate Template Variable",
+ "istable": 1,
+ "editable_grid": 1,
+ "fields": [
+  {
+   "fieldname": "variable",
+   "fieldtype": "Data",
+   "label": "Variable",
+   "in_list_view": 1,
+   "read_only": 1,
+   "columns": 2,
+   "description": "As written in the template, e.g. 1 for {{1}}"
+  },
+  {
+   "fieldname": "sample_value",
+   "fieldtype": "Data",
+   "label": "Sample",
+   "in_list_view": 1,
+   "read_only": 1,
+   "columns": 3
+  },
+  {
+   "fieldname": "value",
+   "fieldtype": "Small Text",
+   "label": "Value",
+   "in_list_view": 1,
+   "columns": 5,
+   "description": "Jinja, e.g. {{ doc.full_name }} or {{ event.date_long }}. Plain text works too."
+  }
+ ],
+ "permissions": []
+}

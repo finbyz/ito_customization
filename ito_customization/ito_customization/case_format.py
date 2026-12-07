@@ -36,6 +36,12 @@ SYSTEM_SKIP = {
     "ITO Bulk Import",
     "ITO Bulk Import Log",
     "ITO Bulk Import Run",
+    # WhatsApp templates and variable values (Jinja such as {{ doc.full_name }}) must match Whatomate exactly.
+    "Whatomate Settings",
+    "Whatomate Template",
+    "Whatomate Template Variable",
+    "Whatomate Enabled DocType",
+    "Whatomate Message Log",
 }
 SKIP_FIELDNAMES = {
     "name",

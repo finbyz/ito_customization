@@ -1,0 +1,369 @@
+# Copyright (c) 2026, FinByz Tech Pvt Ltd and Contributors
+# See license.txt
+
+"""Whatomate client, template sync and WhatsApp sending. All HTTP calls are mocked."""
+
+import json
+from unittest.mock import MagicMock, patch
+
+import frappe
+from frappe.tests import IntegrationTestCase
+
+from ito_customization.ito_customization import whatomate
+from ito_customization.ito_customization.doc_events import whatsapp_documents, whatsapp_outputs
+
+REQUEST = "ito_customization.ito_customization.whatomate.requests.request"
+LOG = "Whatomate Message Log"
+
+
+def response(body, status=200):
+	r = MagicMock()
+	r.ok = 200 <= status < 300
+	r.status_code = status
+	r.json.return_value = body
+	r.text = json.dumps(body)
+	return r
+
+
+def tiny_pdf():
+	from io import BytesIO
+
+	from pypdf import PdfWriter
+
+	w, out = PdfWriter(), BytesIO()
+	w.add_blank_page(width=72, height=72)
+	w.write(out)
+	return out.getvalue()
+
+
+def template_json(name, body, language="en", status="APPROVED", **extra):
+	return {"id": f"id-{name}-{language}", "name": name, "language": language, "status": status,
+		"category": "UTILITY", "body_content": body, **extra}
+
+
+class TestWhatomateHelpers(IntegrationTestCase):
+	def test_normalize_phone(self):
+		n = whatomate.normalize_phone
+		self.assertEqual(n("9876543210", "91"), "919876543210")
+		self.assertEqual(n("+91 98765 43210", "91"), "919876543210")
+		self.assertEqual(n("098765-43210", "91"), "919876543210")
+		self.assertEqual(n("0091 9876543210", "91"), "919876543210")
+		self.assertEqual(n("971501234567", "91"), "971501234567")
+		self.assertIsNone(n("12345", "91"))
+		self.assertIsNone(n("", "91"))
+		self.assertIsNone(n(None, "91"))
+
+	def test_extract_variables(self):
+		self.assertEqual(whatomate.extract_variables("Hi {{1}}, see you on {{ 2 }}. {{1}}"), ["1", "2"])
+		self.assertEqual(whatomate.extract_variables("Hello {{name}}", "Venue {{venue}}"), ["name", "venue"])
+		self.assertEqual(whatomate.extract_variables("No variables", None), [])
+
+	def test_parse_template_shapes(self):
+		values = whatomate._parse_template(
+			template_json("x", "Hi {{1}}", header={"type": "text", "text": "Hello {{1}}"},
+				footer="ITO", sample_values=["Ravi"])
+		)
+		self.assertEqual(values["header_type"], "TEXT")
+		self.assertEqual(values["header_text"], "Hello {{1}}")
+		self.assertEqual(values["footer"], "ITO")
+		self.assertEqual(values["samples"], {"1": "Ravi"})
+
+	def test_parse_real_whatomate_shape(self):
+		# As returned by connect.itointernal.com on 7 Dec 2026
+		values = whatomate._parse_template(
+			template_json("exam", "Dear {{student_name}}", header_type="IMAGE", header_content="4:aGFuZGxl:xyz",
+				footer_content="", sample_values=[{"component": "body", "index": 1, "value": "student_name"}])
+		)
+		self.assertEqual(values["header_type"], "IMAGE")
+		self.assertEqual(values["header_text"], "")  # a media handle, not text
+		self.assertEqual(values["samples"], {"1": "student_name"})
+
+	def test_unwrap_list(self):
+		items = [{"name": "a"}]
+		self.assertEqual(whatomate._unwrap_list(items), items)
+		self.assertEqual(whatomate._unwrap_list({"templates": items}), items)
+		self.assertEqual(whatomate._unwrap_list({"data": {"templates": items, "total": 1}}), items)
+
+
+class WhatomateTestBase(IntegrationTestCase):
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		s = frappe.get_single("Whatomate Settings")
+		s.update({"enabled": 1, "base_url": "https://wa.example.test/", "account_name": "Test Account",
+			"default_country_code": "91", "auto_sync": 0, "api_key": "whm_test_key_not_real"})
+		s.save(ignore_permissions=True)
+
+
+class TestTemplateSync(WhatomateTestBase):
+	def setUp(self):
+		frappe.db.delete("Whatomate Template Variable", {"parenttype": "Whatomate Template"})
+		frappe.db.delete("Whatomate Template")
+
+	def _sync(self, templates):
+		def fake(method, url, **kwargs):
+			if url.endswith("/api/templates/sync"):
+				return response({"message": "ok"})
+			return response({"templates": templates if kwargs["params"]["page"] == 1 else []})
+
+		with patch(REQUEST, side_effect=fake) as mocked:
+			result = whatomate.sync_templates()
+		return result, mocked
+
+	def test_sync_creates_updates_and_keeps_mapping(self):
+		result, mocked = self._sync([template_json("event_invite", "Hi {{1}}, event on {{2}}")])
+		self.assertEqual(result["created"], 1)
+		headers = mocked.call_args.kwargs["headers"]
+		self.assertEqual(headers["X-API-Key"], "whm_test_key_not_real")
+
+		name = frappe.db.get_value("Whatomate Template", {"template_name": "event_invite"})
+		doc = frappe.get_doc("Whatomate Template", name)
+		self.assertEqual([r.variable for r in doc.variables], ["1", "2"])
+		doc.variables[0].value = "{{ doc.full_name }}"
+		doc.save(ignore_permissions=True)
+
+		# Body changes: {{2}} stays, {{3}} is new, mapping of {{1}} is kept
+		result, _ = self._sync([template_json("event_invite", "Hi {{1}}, event on {{2}} at {{3}}")])
+		self.assertEqual(result["updated"], 1)
+		doc.reload()
+		self.assertEqual([r.variable for r in doc.variables], ["1", "2", "3"])
+		self.assertEqual(doc.variables[0].value, "{{ doc.full_name }}")
+
+	def test_sync_turns_off_missing_templates(self):
+		self._sync([template_json("a", "A"), template_json("b", "B")])
+		result, _ = self._sync([template_json("a", "A")])
+		self.assertEqual(result["deactivated"], 1)
+		self.assertEqual(frappe.db.get_value("Whatomate Template", {"template_name": "b"}, "active"), 0)
+
+	def test_empty_result_turns_nothing_off(self):
+		self._sync([template_json("a", "A")])
+		result, _ = self._sync([])
+		self.assertEqual(result["deactivated"], 0)
+		self.assertEqual(frappe.db.get_value("Whatomate Template", {"template_name": "a"}, "active"), 1)
+
+	def test_refresh_failure_still_syncs(self):
+		def fake(method, url, **kwargs):
+			if url.endswith("/api/templates/sync"):
+				return response({"error": "forbidden"}, status=403)
+			return response({"templates": [template_json("a", "A")] if kwargs["params"]["page"] == 1 else []})
+
+		with patch(REQUEST, side_effect=fake):
+			result = whatomate.sync_templates()
+		self.assertEqual(result["created"], 1)
+		self.assertIn("403", result["refresh_error"])
+
+
+class TestWhatsAppSend(WhatomateTestBase):
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		t = frappe.get_doc({"doctype": "Whatomate Template", "template_name": f"wa_test_{frappe.generate_hash(length=6)}",
+			"language": "en", "status": "APPROVED", "active": 1, "body": "Hi {{1}}, see you at {{2}}",
+			"variables": [{"variable": "1", "value": "{{ doc.full_name }}"},
+				{"variable": "2", "value": "{{ event.venue_name }}"}]})
+		cls.template = t.insert(ignore_permissions=True)
+
+	def setUp(self):
+		# A new event per test, so registrations made by other tests are not counted.
+		self.event = frappe.get_doc({"doctype": "ITO Event", "event_name": f"WA Test {frappe.generate_hash(length=6)}",
+			"status": "Draft", "venue_name": "Test Hall", "event_date": "2026-12-20"}).insert(ignore_permissions=True)
+
+	def registration(self, status="Approve", mobile=None):
+		mobile = mobile if mobile is not None else "9" + str(int(frappe.generate_hash(length=8), 16) % 10**9).zfill(9)
+		return frappe.get_doc({"doctype": "Web Forms Registration", "event": self.event.name,
+			"full_name": "Ravi Kumar", "mobile_number": mobile, "status": status}).insert(ignore_permissions=True)
+
+	def logs(self, reg):
+		return frappe.get_all(LOG, filters={"reference_name": reg.name}, fields=["name", "status", "params", "phone", "error"])
+
+	def test_send_for_event_skips_and_resend(self):
+		ok = self.registration()
+		self.registration(status="Reject")
+		no_phone = self.registration(mobile="123")
+
+		res = whatsapp_outputs.queue_for_event(self.event.name, self.template.name)
+		self.assertIn(ok.name, res["queued"])
+		reasons = {s["name"]: s["reason"] for s in res["skipped"]}
+		self.assertEqual(reasons[no_phone.name], "No valid mobile number")
+		self.assertEqual(len(res["queued"]) + len(res["skipped"]), 2)  # the rejected one is not even considered
+
+		log = self.logs(ok)[0]
+		self.assertEqual(log.status, "Queued")
+		self.assertEqual(json.loads(log.params), {"1": "Ravi Kumar", "2": "Test Hall"})
+		self.assertTrue(log.phone.startswith("91"))
+
+		again = whatsapp_outputs.queue_for_event(self.event.name, self.template.name)
+		self.assertNotIn(ok.name, again["queued"])
+		self.assertIn({"name": ok.name, "reason": "Already sent"}, again["skipped"])
+
+		forced = whatsapp_outputs.queue_for_event(self.event.name, self.template.name, resend=1)
+		self.assertIn(ok.name, forced["queued"])
+
+	def test_unapproved_registration_is_blocked(self):
+		reg = self.registration(status="Reject")
+		with self.assertRaises(frappe.ValidationError):
+			whatsapp_outputs.send_for_registration(reg.name, self.template.name)
+
+	def test_override_and_empty_variable(self):
+		reg = self.registration()
+		whatsapp_outputs.send_for_registration(reg.name, self.template.name, overrides={"2": "Main Hall"})
+		self.assertEqual(json.loads(self.logs(reg)[0].params)["2"], "Main Hall")
+
+		reg2 = self.registration()
+		res = whatsapp_outputs.bulk_send([reg2.name], self.template.name, overrides={"2": "{{ event.details.missing }}"})
+		self.assertEqual(res["queued"], [])
+		self.assertIn("empty", res["skipped"][0]["reason"])
+		self.assertEqual(self.logs(reg2)[0].status, "Skipped")
+
+	def test_send_one_success_and_failure(self):
+		reg = self.registration()
+		log_name = whatsapp_outputs.send_for_registration(reg.name, self.template.name)
+		with patch(REQUEST, return_value=response({"data": {"message_id": "wamid.123"}})) as mocked:
+			whatsapp_outputs.send_one(log_name)
+		payload = mocked.call_args.kwargs["json"]
+		self.assertEqual(payload["template_name"], self.template.template_name)
+		self.assertEqual(payload["account_name"], "Test Account")
+		self.assertEqual(payload["template_params"], {"1": "Ravi Kumar", "2": "Test Hall"})
+		log = frappe.get_doc(LOG, log_name)
+		self.assertEqual((log.status, log.message_id), ("Sent", "wamid.123"))
+
+		log_name = whatsapp_outputs.send_for_registration(reg.name, self.template.name)
+		with patch(REQUEST, return_value=response({"error": "invalid number"}, status=400)):
+			whatsapp_outputs.send_one(log_name)
+		log = frappe.get_doc(LOG, log_name)
+		self.assertEqual(log.status, "Failed")
+		self.assertIn("invalid number", log.error)
+		self.assertNotIn("whm_test_key_not_real", log.error + (log.response or ""))
+
+	def test_preview_fills_variables(self):
+		reg = self.registration()
+		p = whatsapp_outputs.preview(self.template.name, docname=reg.name)
+		self.assertEqual(p["body"], "Hi Ravi Kumar, see you at Test Hall")
+		self.assertIsNone(p["error"])
+
+
+class TestDocumentWhatsApp(WhatomateTestBase):
+	"""Sends from any doctype listed in Whatomate Settings > Send WhatsApp From (here Contact and ToDo)."""
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		s = frappe.get_single("Whatomate Settings")
+		s.set("enabled_doctypes", [
+			{"document_type": "Contact", "enabled": 1, "use_contacts": 0},
+			{"document_type": "ToDo", "enabled": 1, "use_contacts": 1},
+		])
+		s.save(ignore_permissions=True)
+		t = frappe.get_doc({"doctype": "Whatomate Template", "template_name": f"wa_doc_{frappe.generate_hash(length=6)}",
+			"language": "en", "status": "APPROVED", "active": 1, "body": "Dear {{1}}, from {{2}}",
+			"variables": [{"variable": "1", "value": "{{ recipient_name }}"},
+				{"variable": "2", "value": "{{ doc.company_name }}"}]})
+		cls.template = t.insert(ignore_permissions=True)
+		pdf = frappe.get_doc({"doctype": "Whatomate Template", "template_name": f"wa_pdf_{frappe.generate_hash(length=6)}",
+			"language": "en", "status": "APPROVED", "active": 1, "header_type": "DOCUMENT", "body": "Your file"})
+		cls.pdf_template = pdf.insert(ignore_permissions=True)
+
+	def contact(self, **kw):
+		return frappe.get_doc({"doctype": "Contact", "first_name": "Asha", "last_name": "Rao", **kw}).insert(ignore_permissions=True)
+
+	def test_settings_detect_and_reject(self):
+		rows = {r.document_type: r for r in frappe.get_single("Whatomate Settings").enabled_doctypes}
+		meta = frappe.get_meta("Contact")
+		self.assertIn(rows["Contact"].mobile_field, [f for f, _ in whatsapp_documents.phone_fields(meta)])
+		self.assertIsNone(rows["ToDo"].mobile_field)
+		self.assertEqual(sorted(whatsapp_documents.enabled_doctypes()), ["Contact", "ToDo"])
+
+		for bad in (
+			[{"document_type": "Web Forms Registration"}],  # has its own button
+			[{"document_type": "Contact"}, {"document_type": "Contact"}],  # twice
+			[{"document_type": "Contact Phone"}],  # child table
+			[{"document_type": "Contact", "mobile_field": "no_such_field"}],
+			[{"document_type": "ToDo", "use_contacts": 0}],  # no phone at all
+		):
+			s = frappe.get_single("Whatomate Settings")
+			s.set("enabled_doctypes", bad)
+			with self.assertRaises(frappe.ValidationError, msg=bad):
+				s.save(ignore_permissions=True)
+			frappe.clear_last_message()
+
+	def test_recipients_own_fields_and_linked_contacts(self):
+		c = self.contact(phone_nos=[{"phone": "98765 43210", "is_primary_mobile_no": 1},
+			{"phone": "+91 9876543210", "is_primary_phone": 1}])
+		data = whatsapp_documents.get_dialog_data("Contact", c.name)
+		self.assertEqual([r["phone"] for r in data["recipients"]], ["919876543210"])  # same number once
+		self.assertEqual(data["recipients"][0]["display"], "+91 98765 43210")
+		self.assertIn(self.template.name, [t.name for t in data["templates"]])
+
+		todo = frappe.get_doc({"doctype": "ToDo", "description": "Call back"}).insert(ignore_permissions=True)
+		self.contact(phone_nos=[{"phone": "9123456780", "is_primary_mobile_no": 1}], links=[{"link_doctype": "ToDo", "link_name": todo.name}])
+		got = whatsapp_documents.get_dialog_data("ToDo", todo.name)["recipients"]
+		self.assertEqual([(r["phone"], r["name"], r["source"]) for r in got], [("919123456780", "Asha Rao", "Contact")])
+
+	def test_prepare_fills_what_fits(self):
+		c = self.contact(company_name="Sunrise School")
+		t = whatsapp_documents.prepare_template("Contact", c.name, self.template.name, recipient_name="Asha Rao")
+		self.assertEqual({v["variable"]: v["value"] for v in t["variables"]}, {"1": "Asha Rao", "2": "Sunrise School"})
+
+		todo = frappe.get_doc({"doctype": "ToDo", "description": "x"}).insert(ignore_permissions=True)
+		t = whatsapp_documents.prepare_template("ToDo", todo.name, self.template.name, recipient_name="Ravi")
+		self.assertEqual(t["variables"][1]["value"], "")  # ToDo has no company_name: left for the user
+
+	def test_send_message_queues_plain_text(self):
+		c = self.contact()
+		res = whatsapp_documents.send_message("Contact", c.name, self.template.name, "9876543210",
+			values={"1": "Asha", "2": "{{ 7 * 7 }}"}, recipient_name="Asha Rao")
+		self.assertEqual(res["phone"], "+91 98765 43210")
+		log = frappe.get_doc(LOG, res["log"])
+		self.assertEqual((log.status, log.reference_doctype, log.reference_name, log.recipient_name),
+			("Queued", "Contact", c.name, "Asha Rao"))
+		self.assertEqual(json.loads(log.params), {"1": "Asha", "2": "{{ 7 * 7 }}"})  # typed text is never run as Jinja
+
+		with self.assertRaises(frappe.ValidationError):
+			whatsapp_documents.send_message("Contact", c.name, self.template.name, "9876543210", values={"1": "Asha"})
+		with self.assertRaises(frappe.ValidationError):
+			whatsapp_documents.send_message("Contact", c.name, self.template.name, "12345", values={"1": "a", "2": "b"})
+		note = frappe.get_doc({"doctype": "Note", "title": f"n {frappe.generate_hash(length=5)}"}).insert(ignore_permissions=True)
+		with self.assertRaises(frappe.ValidationError):  # not listed in settings
+			whatsapp_documents.send_message("Note", note.name, self.template.name, "9876543210", values={"1": "a", "2": "b"})
+		frappe.clear_last_message()
+
+	def test_header_file_rules_and_multipart_send(self):
+		c = self.contact()
+		with self.assertRaises(frappe.ValidationError):  # document header needs a file
+			whatsapp_documents.send_message("Contact", c.name, self.pdf_template.name, "9876543210")
+		with self.assertRaises(frappe.ValidationError):  # PDF of the record is off for Contact
+			whatsapp_documents.send_message("Contact", c.name, self.pdf_template.name, "9876543210", header_source="Document PDF")
+		other = self.contact()
+		stray = frappe.get_doc({"doctype": "File", "file_name": "stray.pdf", "content": tiny_pdf(),
+			"attached_to_doctype": "Contact", "attached_to_name": other.name, "is_private": 1}).insert(ignore_permissions=True)
+		with self.assertRaises(frappe.ValidationError):  # a file of another record
+			whatsapp_documents.send_message("Contact", c.name, self.pdf_template.name, "9876543210",
+				header_source="File", header_file=stray.file_url)
+		frappe.clear_last_message()
+
+		pdf_bytes = tiny_pdf()
+		mine = frappe.get_doc({"doctype": "File", "file_name": "brochure.pdf", "content": pdf_bytes,
+			"attached_to_doctype": "Contact", "attached_to_name": c.name, "is_private": 1}).insert(ignore_permissions=True)
+		res = whatsapp_documents.send_message("Contact", c.name, self.pdf_template.name, "9876543210",
+			header_source="File", header_file=mine.file_url)
+		with patch(REQUEST, return_value=response({"data": {"id": "m-1"}})) as mocked:
+			whatsapp_outputs.send_one(res["log"])
+		kwargs = mocked.call_args.kwargs
+		self.assertNotIn("json", kwargs)
+		self.assertEqual(kwargs["files"]["header_file"][:2], ("brochure.pdf", pdf_bytes))
+		self.assertEqual(kwargs["data"]["header_media_filename"], "brochure.pdf")
+		self.assertEqual(json.loads(kwargs["data"]["template_params"]), {})
+		self.assertEqual(frappe.db.get_value(LOG, res["log"], "status"), "Sent")
+		notes = frappe.get_all("Comment", filters={"reference_doctype": "Contact", "reference_name": c.name,
+			"comment_type": "Info"}, pluck="content")
+		self.assertTrue(any("WhatsApp sent" in n and res["log"] in n for n in notes))
+
+	def test_registration_rejects_image_header(self):
+		img = frappe.get_doc({"doctype": "Whatomate Template", "template_name": f"wa_img_{frappe.generate_hash(length=6)}",
+			"language": "en", "status": "APPROVED", "active": 1, "header_type": "IMAGE", "body": "Offer"}).insert(ignore_permissions=True)
+		with self.assertRaises(frappe.ValidationError):
+			whatsapp_outputs.check_header(img)
+		with self.assertRaises(frappe.ValidationError):  # document header without a PDF chosen
+			whatsapp_outputs.check_header(self.pdf_template)
+		self.assertIsNone(whatsapp_outputs.check_header(self.template))
+		frappe.clear_last_message()

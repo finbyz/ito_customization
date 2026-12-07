@@ -1,0 +1,465 @@
+"""WhatsApp notifications for event registrations, sent through Whatomate.
+
+Manual only: a user picks a Whatomate Template on the ITO Event (sends to every approved registration),
+on one registration, or on selected registrations in the list. Only approved registrations get a message.
+
+Template variables are filled from Jinja set once on the Whatomate Template ({{ doc.full_name }},
+{{ event.date_long }}, ...), with the same context as the event emails (see event_outputs.render_context).
+The send dialog may override them for one send. Every message is one Whatomate Message Log row.
+"""
+
+import json
+
+import frappe
+from frappe.utils import cint, now_datetime
+
+from ito_customization.ito_customization import whatomate
+from ito_customization.ito_customization.doc_events.event_outputs import (
+	DOCTYPE,
+	EVENT_DOCTYPE,
+	_ensure_token,
+	event_for,
+	find_output,
+	is_approved,
+	pdf_file_name,
+	render_context,
+)
+
+LOG = "Whatomate Message Log"
+TEMPLATE = whatomate.TEMPLATE
+DONE = ("Queued", "Sent")  # a registration with one of these already has (or is getting) the message
+INLINE_LIMIT = 25  # an event send larger than this is queued by a background job
+
+
+# ----------------------------------------------------------------------------
+# Building one message
+# ----------------------------------------------------------------------------
+
+
+def parse_json(value):
+	if isinstance(value, str):
+		value = frappe.parse_json(value) if value.strip() else None
+	return value or {}
+
+
+_parse = parse_json
+
+
+def get_template(template):
+	if not template or not frappe.db.exists(TEMPLATE, template):
+		frappe.throw(f"WhatsApp template {template} does not exist. Sync templates in Whatomate Settings.")
+	doc = frappe.get_cached_doc(TEMPLATE, template)
+	if not cint(doc.active):
+		frappe.throw(f"WhatsApp template {doc.template_name} is no longer approved in Whatomate.")
+	return doc
+
+
+def phone_for(doc, settings):
+	return whatomate.normalize_phone(doc.get("mobile_number"), settings.default_country_code)
+
+
+def block_reason(doc, phone, check_permission=True):
+	"""Why this registration cannot get a WhatsApp message, or None if it can."""
+	if check_permission and not doc.has_permission("write"):
+		return "Not permitted"
+	if not is_approved(doc):
+		return "Registration is not approved"
+	if not phone:
+		return "No valid mobile number"
+	return None
+
+
+def render_params(template_doc, ctx, overrides=None):
+	"""{variable: text} for the template. Raises frappe.ValidationError naming the first empty variable."""
+	overrides = _parse(overrides)
+	params = {}
+	for row in template_doc.variables:
+		source = overrides.get(row.variable)
+		if source is None:
+			source = row.value
+		text = frappe.render_template(source or "", ctx).strip() if source else ""
+		if not text:
+			frappe.throw(f"Variable {{{{{row.variable}}}}} is empty", title="Empty variable")
+		params[row.variable] = text
+	return params
+
+
+def fill(text, params):
+	return whatomate.VARIABLE_RE.sub(lambda m: params.get(m.group(1), m.group(0)), text or "")
+
+
+def _context(doc, event):
+	_ensure_token(doc)  # so {{ page_url }} works, as in the event emails
+	return render_context(doc, event, output="WhatsApp")
+
+
+def new_log(reference_doctype, reference_name, template_doc, phone, status, params=None, error=None, **extra):
+	"""Insert a Whatomate Message Log row. extra: event, recipient_name and the header_* fields."""
+	log = frappe.get_doc(
+		{
+			"doctype": LOG,
+			"status": status,
+			"template": template_doc.name,
+			"phone": phone,
+			"reference_doctype": reference_doctype,
+			"reference_name": reference_name,
+			"params": json.dumps(params or {}, ensure_ascii=False, indent=1),
+			"error": error,
+			"sent_by": frappe.session.user,
+			**extra,
+		}
+	)
+	log.insert(ignore_permissions=True)
+	return log
+
+
+def _new_log(doc, template_doc, event, phone, status, params=None, error=None, **extra):
+	return new_log(
+		DOCTYPE, doc.name, template_doc, phone, status, params, error,
+		event=event, recipient_name=doc.get("full_name"), **extra,
+	)  # fmt: skip
+
+
+def enqueue_send(log_name):
+	frappe.enqueue(
+		"ito_customization.ito_customization.doc_events.whatsapp_outputs.send_one",
+		queue="short",
+		log_name=log_name,
+		enqueue_after_commit=True,
+	)
+
+
+def header_type(template_doc):
+	return (template_doc.header_type or "").upper()
+
+
+def check_header(template_doc, pdf_output=None, event=None):
+	"""Registration sends can carry an event output's PDF (the E-Pass) in a document header, nothing else.
+	Returns the output row to attach, or None for a template without a media header."""
+	kind = header_type(template_doc)
+	if kind not in ("IMAGE", "DOCUMENT", "VIDEO"):
+		return None
+	if kind != "DOCUMENT":
+		frappe.throw(
+			f"{template_doc.template_name} has an {kind.lower()} header, which cannot be sent to registrations. "
+			"Pick a template without an image or video header, or one with a document header for the E-Pass."
+		)
+	if not pdf_output:
+		frappe.throw(f"{template_doc.template_name} has a document header. Choose the PDF to send with it.")
+	if event:
+		row = find_output(event, pdf_output)
+		if not row or not row.print_format:
+			frappe.throw(f"{pdf_output} has no Print Format on this event, so there is no PDF to send.")
+		return row
+	return frappe._dict(output_name=pdf_output)
+
+
+def queue_message(doc, template_doc, settings, overrides=None, check_permission=True, pdf_output=None):
+	"""Check, render and queue one message. Returns (log name or None, skip reason or None).
+	pdf_output: event output whose PDF goes in the template's document header (e.g. "E-Pass")."""
+	event = event_for(doc)
+	phone = phone_for(doc, settings)
+	reason = block_reason(doc, phone, check_permission=check_permission)
+	if reason:
+		return None, reason
+
+	header = {}
+	if header_type(template_doc) == "DOCUMENT":
+		row = find_output(event, pdf_output) if pdf_output else None
+		if not row or not row.print_format:
+			return None, f"{pdf_output or 'The PDF'} is not set up for this registration's event"
+		header = {
+			"header_source": "Document PDF",
+			"print_format": row.print_format,
+			"header_file_name": f"{pdf_file_name(doc, row.output_name)}.pdf",
+		}
+
+	try:
+		params = render_params(template_doc, _context(doc, event), overrides)
+	except frappe.ValidationError as e:
+		frappe.clear_last_message()
+		reason = str(e) or "A variable is empty"
+		_new_log(doc, template_doc, event, phone, "Skipped", error=reason)
+		return None, reason
+
+	log = _new_log(doc, template_doc, event, phone, "Queued", params=params, **header)
+	enqueue_send(log.name)
+	return log.name, None
+
+
+# ----------------------------------------------------------------------------
+# Background jobs
+# ----------------------------------------------------------------------------
+
+
+def _message_id(body):
+	if isinstance(body, dict):
+		for key in ("message_id", "id", "wamid"):
+			if body.get(key):
+				return str(body[key])
+		for key in ("data", "message"):
+			if isinstance(body.get(key), dict):
+				found = _message_id(body[key])
+				if found:
+					return found
+	return None
+
+
+def send_one(log_name):
+	"""Send one queued message. Any failure is kept on the log, so one bad number never stops a batch."""
+	log = frappe.get_doc(LOG, log_name)
+	if log.status != "Queued":
+		return
+	template_doc = frappe.get_cached_doc(TEMPLATE, log.template)
+	settings = whatomate.get_settings()
+	params = json.loads(log.params or "{}")
+	payload = {
+		"phone_number": log.phone,
+		"template_name": template_doc.template_name,
+		"template_params": params,
+		# The docs name it account_name, the live sync endpoint wants whatsapp_account: send both.
+		"account_name": settings.account_name,
+		"whatsapp_account": settings.account_name,
+	}
+	# Variables in a text header go separately (Whatomate's header_params).
+	header_vars = whatomate.extract_variables(template_doc.header_text)
+	if header_vars:
+		payload["header_params"] = {v: params[v] for v in header_vars if v in params}
+
+	try:
+		files = None
+		if log.header_source:
+			# Imported here: whatsapp_documents imports this module.
+			from ito_customization.ito_customization.doc_events.whatsapp_documents import header_file_content
+
+			try:
+				name, content, mime = header_file_content(log)
+			except Exception as e:
+				frappe.clear_last_message()
+				raise whatomate.WhatomateError(f"Header file could not be prepared: {e}") from e
+			payload["header_media_filename"] = name
+			files = {"header_file": (name, content, mime)}
+		body = whatomate.request("POST", "/api/messages/template", payload=payload, settings=settings, files=files)
+	except whatomate.WhatomateError as e:
+		log.status = "Failed"
+		log.error = str(e)[:1000]
+		log.response = json.dumps(e.body or {}, ensure_ascii=False, indent=1)
+	else:
+		log.status = "Sent"
+		log.message_id = _message_id(body)
+		log.sent_on = now_datetime()
+		log.response = json.dumps(body, ensure_ascii=False, indent=1)
+	log.save(ignore_permissions=True)
+	_note_on_timeline(log, template_doc)
+
+
+def _note_on_timeline(log, template_doc):
+	"""A line on the record's timeline, so the team sees what went out without opening the log."""
+	if not (log.reference_doctype and log.reference_name and frappe.db.exists(log.reference_doctype, log.reference_name)):
+		return
+	what = "sent" if log.status == "Sent" else "failed"
+	text = (
+		f"WhatsApp {what}: <b>{frappe.utils.escape_html(template_doc.template_name)}</b> to +{log.phone}"
+		f"{' with ' + frappe.utils.escape_html(log.header_file_name) if log.header_file_name else ''}"
+		f" (<a href='/app/whatomate-message-log/{log.name}'>{log.name}</a>)"
+	)
+	if log.status != "Sent" and log.error:
+		text += f"<br>{frappe.utils.escape_html(log.error[:300])}"
+	try:
+		frappe.get_doc(log.reference_doctype, log.reference_name).add_comment("Info", text)
+	except Exception:
+		frappe.log_error(title=f"WhatsApp timeline note failed for {log.name}")
+
+
+def queue_for_event(event, template, overrides=None, resend=0, user=None, pdf_output=None):
+	"""Queue the template for every approved registration of the event. Returns {queued, skipped}."""
+	template_doc = get_template(template)
+	settings = whatomate.get_settings()
+	already = set() if cint(resend) else _already_sent(event, template_doc.name)
+
+	queued, skipped = [], []
+	for name in frappe.get_all(DOCTYPE, filters={"event": event, "status": "Approve"}, pluck="name"):
+		if name in already:
+			skipped.append({"name": name, "reason": "Already sent"})
+			continue
+		doc = frappe.get_doc(DOCTYPE, name)
+		log, reason = queue_message(doc, template_doc, settings, overrides, pdf_output=pdf_output)
+		if log:
+			queued.append(name)
+		else:
+			skipped.append(_skip_row(doc, reason))
+
+	result = {"queued": queued, "skipped": skipped}
+	if user:
+		frappe.publish_realtime("whatsapp_event_send_done", {"event": event, **result}, user=user, after_commit=True)
+	return result
+
+
+def _already_sent(event, template):
+	return set(
+		frappe.get_all(
+			LOG,
+			filters={"reference_doctype": DOCTYPE, "event": event, "template": template, "status": ["in", DONE]},
+			pluck="reference_name",
+		)
+	)
+
+
+def _skip_row(doc, reason):
+	return {
+		"name": doc.name,
+		"full_name": doc.get("full_name"),
+		"mobile_number": doc.get("mobile_number"),
+		"status": doc.get("status"),
+		"reason": reason,
+	}
+
+
+# ----------------------------------------------------------------------------
+# Desk API
+# ----------------------------------------------------------------------------
+
+
+@frappe.whitelist()
+def get_pdf_outputs(event=None, docname=None):
+	"""Event outputs that have a PDF (e.g. E-Pass), for templates with a document header."""
+	from ito_customization.ito_customization.doc_events.event_outputs import get_active_event, get_outputs
+
+	if docname:
+		doc = frappe.get_doc(DOCTYPE, docname)
+		doc.check_permission("read")
+		event = event_for(doc)
+	elif event:
+		frappe.has_permission(EVENT_DOCTYPE, "read", doc=event, throw=True)
+	else:
+		frappe.has_permission(DOCTYPE, "read", throw=True)
+		event = get_active_event()
+	return [row.output_name for row in get_outputs(event) if row.print_format] if event else []
+
+
+@frappe.whitelist()
+def get_template_details(template):
+	"""Variables (with their mapped values) and body, for the send dialog."""
+	frappe.has_permission(TEMPLATE, "read", throw=True)
+	t = get_template(template)
+	return {
+		"name": t.name,
+		"template_name": t.template_name,
+		"language": t.language,
+		"header_type": header_type(t),
+		"header_text": t.header_text,
+		"body": t.body,
+		"footer": t.footer,
+		"variables": [{"variable": r.variable, "value": r.value or "", "sample_value": r.sample_value} for r in t.variables],
+	}
+
+
+@frappe.whitelist()
+def preview(template, docname=None, event=None, overrides=None):
+	"""The message as one registration would get it. Sends nothing."""
+	t = get_template(template)
+	if not docname and event:
+		docname = frappe.db.get_value(DOCTYPE, {"event": event, "status": "Approve"}, "name")
+	if not docname:
+		frappe.throw("There is no approved registration to preview with.")
+	doc = frappe.get_doc(DOCTYPE, docname)
+	doc.check_permission("read")
+
+	try:
+		params = render_params(t, render_context(doc, event_for(doc), output="WhatsApp"), overrides)
+		error = None
+	except frappe.ValidationError as e:
+		frappe.clear_last_message()
+		params, error = {}, str(e)
+	return {
+		"docname": doc.name,
+		"full_name": doc.get("full_name"),
+		"phone": phone_for(doc, frappe.get_cached_doc(whatomate.SETTINGS)),
+		"header": fill(t.header_text, params),
+		"body": fill(t.body, params),
+		"footer": t.footer,
+		"params": params,
+		"error": error,
+	}
+
+
+@frappe.whitelist()
+def get_event_audience(event, template=None, resend=0):
+	"""How many approved registrations of the event a send would reach, and why the others would not."""
+	frappe.has_permission(EVENT_DOCTYPE, "read", doc=event, throw=True)
+	settings = frappe.get_cached_doc(whatomate.SETTINGS)
+	regs = frappe.get_all(DOCTYPE, filters={"event": event, "status": "Approve"}, fields=["name", "mobile_number"])
+	already = _already_sent(event, template) if template and not cint(resend) else set()
+	no_phone = sum(1 for r in regs if r.name not in already and not phone_for(r, settings))
+	sent_before = sum(1 for r in regs if r.name in already)
+	return {
+		"approved": len(regs),
+		"no_phone": no_phone,
+		"already_sent": sent_before,
+		"will_send": len(regs) - no_phone - sent_before,
+	}
+
+
+@frappe.whitelist()
+def send_for_event(event, template, overrides=None, resend=0, pdf_output=None):
+	"""Queue the template for the event's approved registrations. Large events are queued in the background,
+	and the result then arrives as the realtime event "whatsapp_event_send_done"."""
+	frappe.has_permission(EVENT_DOCTYPE, "write", doc=event, throw=True)
+	frappe.has_permission(DOCTYPE, "write", throw=True)
+	check_header(get_template(template), pdf_output, event)
+	whatomate.get_settings()
+
+	audience = get_event_audience(event, template, resend)
+	if audience["approved"] <= INLINE_LIMIT:
+		return {"background": False, **queue_for_event(event, template, overrides, resend, pdf_output=pdf_output)}
+
+	frappe.enqueue(
+		"ito_customization.ito_customization.doc_events.whatsapp_outputs.queue_for_event",
+		queue="long",
+		timeout=3600,
+		event=event,
+		template=template,
+		overrides=_parse(overrides),
+		resend=cint(resend),
+		pdf_output=pdf_output,
+		user=frappe.session.user,
+		enqueue_after_commit=True,
+		job_id=f"whatsapp_event_send::{event}::{template}",
+		deduplicate=True,
+	)
+	return {"background": True, "expected": audience["will_send"]}
+
+
+@frappe.whitelist()
+def send_for_registration(docname, template, overrides=None, pdf_output=None):
+	"""Queue one message for one registration, even if it was sent before."""
+	doc = frappe.get_doc(DOCTYPE, docname)
+	doc.check_permission("write")
+	template_doc = get_template(template)
+	check_header(template_doc, pdf_output, event_for(doc))
+	log, reason = queue_message(doc, template_doc, whatomate.get_settings(), overrides, pdf_output=pdf_output)
+	if reason:
+		frappe.throw(f"WhatsApp message cannot be sent: {reason}.")
+	return log
+
+
+@frappe.whitelist()
+def bulk_send(names, template, overrides=None, pdf_output=None):
+	"""Queue one message for each selected registration. Records that cannot be sent are reported back."""
+	names = _parse(names) if isinstance(names, str) else names
+	template_doc = get_template(template)
+	check_header(template_doc, pdf_output)
+	settings = whatomate.get_settings()
+
+	queued, skipped = [], []
+	for name in names or []:
+		if not frappe.db.exists(DOCTYPE, name):
+			skipped.append({"name": name, "reason": "Not found"})
+			continue
+		doc = frappe.get_doc(DOCTYPE, name)
+		log, reason = queue_message(doc, template_doc, settings, overrides, pdf_output=pdf_output)
+		if log:
+			queued.append(name)
+		else:
+			skipped.append(_skip_row(doc, reason))
+	return {"queued": queued, "skipped": skipped}

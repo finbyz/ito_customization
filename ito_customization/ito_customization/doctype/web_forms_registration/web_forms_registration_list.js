@@ -47,6 +47,25 @@ frappe.listview_settings["Web Forms Registration"] = {
 		});
 
 		add_bulk_send_buttons(listview);
+		listview.page.add_inner_button(
+			__("Send WhatsApp"),
+			() => {
+				const names = listview.get_checked_items(true);
+				if (!names.length) {
+					frappe.msgprint(__("Please select at least one record."));
+					return;
+				}
+				ito_whatsapp.open_send_dialog({
+					mode: "bulk",
+					names,
+					on_done: () => {
+						listview.clear_checked_items();
+						listview.refresh();
+					},
+				});
+			},
+			__("Send")
+		);
 	},
 };
 
