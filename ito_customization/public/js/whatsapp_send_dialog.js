@@ -429,7 +429,8 @@ ito_whatsapp.DOC_CSS = `
 .ito-wa-vars input.ito-wa-empty { border-color: var(--orange-500, #ed8936); }
 .ito-wa-hint { color: var(--text-muted); font-size: var(--text-sm); }
 .ito-wa-status { display: inline-block; border-radius: 9px; padding: 0 8px; font-size: 12px; }
-.ito-wa-status.Sent { background: var(--green-100, #e6f6ec); color: var(--green-700, #22543d); }
+.ito-wa-status.Sent { background: var(--cyan-100, #e0f7fa); color: var(--cyan-800, #155e75); }
+.ito-wa-status.Delivered, .ito-wa-status.Read { background: var(--green-100, #e6f6ec); color: var(--green-700, #22543d); }
 .ito-wa-status.Queued { background: var(--blue-100, #e6f0ff); color: var(--blue-700, #2c5282); }
 .ito-wa-status.Failed, .ito-wa-status.Skipped { background: var(--red-100, #fde8e8); color: var(--red-700, #9b2c2c); }
 `;

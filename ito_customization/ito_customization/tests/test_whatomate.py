@@ -400,3 +400,36 @@ class TestDocumentWhatsApp(WhatomateTestBase):
 		log = frappe.get_all(LOG, filters={"reference_name": reg.name, "template": img.name},
 			fields=["header_source", "header_file", "header_file_name"])[0]
 		self.assertEqual((log.header_source, log.header_file, log.header_file_name), ("File", banner.file_url, "banner.png"))
+
+
+class TestDeliveryStatus(WhatomateTestBase):
+	def test_refresh_follows_whatsapp_status(self):
+		t = frappe.get_doc({"doctype": "Whatomate Template", "template_name": f"wa_st_{frappe.generate_hash(length=6)}",
+			"language": "en", "status": "APPROVED", "active": 1, "body": "Hello"}).insert(ignore_permissions=True)
+		contact = frappe.get_doc({"doctype": "Contact", "first_name": "Status"}).insert(ignore_permissions=True)
+		logs = []
+		for mid in ("m-read", "m-failed", "m-pending"):
+			log = whatsapp_outputs.new_log("Contact", contact.name, t, "919876543210", "Queued")
+			with patch(REQUEST, return_value=response({"data": {"id": mid, "contact_id": "c-1", "status": "pending"}})):
+				whatsapp_outputs.send_one(log.name)
+			logs.append(log.name)
+		self.assertEqual(frappe.db.get_value(LOG, logs[0], "status"), "Sent")
+
+		def fake(method, url, **kwargs):
+			self.assertTrue(url.endswith("/api/contacts/c-1/messages"))
+			return response({"data": {"has_more": False, "messages": [
+				{"id": "m-read", "status": "read", "wamid": "wamid.R"},
+				{"id": "m-failed", "status": "failed", "wamid": "wamid.F", "error_message": "Healthy ecosystem"},
+				{"id": "m-pending", "status": "pending"},
+			]}})
+
+		with patch(REQUEST, side_effect=fake):
+			changed = whatsapp_outputs.refresh_statuses(logs)
+		self.assertEqual(changed, 2)
+		read, failed, pending = (frappe.get_doc(LOG, n) for n in logs)
+		self.assertEqual((read.status, read.wamid), ("Read", "wamid.R"))
+		self.assertEqual((failed.status, failed.error), ("Failed", "Healthy ecosystem"))
+		self.assertEqual(pending.status, "Sent")
+		notes = frappe.get_all("Comment", filters={"reference_doctype": "Contact", "reference_name": contact.name,
+			"comment_type": "Info"}, pluck="content")
+		self.assertTrue(any("WhatsApp failed" in n and failed.name in n for n in notes))

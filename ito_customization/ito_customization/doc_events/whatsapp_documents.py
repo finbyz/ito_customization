@@ -383,8 +383,19 @@ def _header(doc, row, t, source, file_url):
 
 @frappe.whitelist()
 def get_history(doctype, name):
-	"""Last WhatsApp messages of this record, for the Message History dialog."""
+	"""Last WhatsApp messages of this record, for the Message History dialog. Statuses are refreshed first."""
 	_load(doctype, name, "read")
+	from ito_customization.ito_customization.doc_events.whatsapp_outputs import OPEN, refresh_statuses
+
+	open_logs = frappe.get_all(
+		LOG, filters={"reference_doctype": doctype, "reference_name": name, "status": ["in", OPEN]}, pluck="name", limit=20
+	)
+	if open_logs:
+		try:
+			refresh_statuses(open_logs)
+		except Exception:
+			frappe.clear_last_message()
+			frappe.log_error(title=f"WhatsApp status check failed for {doctype} {name}")
 	return frappe.get_all(
 		LOG,
 		filters={"reference_doctype": doctype, "reference_name": name},

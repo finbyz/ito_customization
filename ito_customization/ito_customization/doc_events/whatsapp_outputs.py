@@ -9,9 +9,10 @@ The send dialog may override them for one send. Every message is one Whatomate M
 """
 
 import json
+from collections import defaultdict
 
 import frappe
-from frappe.utils import cint, now_datetime
+from frappe.utils import add_days, cint, now_datetime
 
 from ito_customization.ito_customization import whatomate
 from ito_customization.ito_customization.doc_events.event_outputs import (
@@ -277,8 +278,9 @@ def send_one(log_name):
 		log.error = str(e)[:1000]
 		log.response = json.dumps(e.body or {}, ensure_ascii=False, indent=1)
 	else:
-		log.status = "Sent"
+		log.status = "Sent"  # accepted by Whatomate; refresh_statuses() follows it to Delivered / Read / Failed
 		log.message_id = _message_id(body)
+		log.contact_id = _contact_id_from(body)
 		log.sent_on = now_datetime()
 		log.response = json.dumps(body, ensure_ascii=False, indent=1)
 	log.save(ignore_permissions=True)
@@ -301,6 +303,109 @@ def _note_on_timeline(log, template_doc):
 		frappe.get_doc(log.reference_doctype, log.reference_name).add_comment("Info", text)
 	except Exception:
 		frappe.log_error(title=f"WhatsApp timeline note failed for {log.name}")
+
+
+# ----------------------------------------------------------------------------
+# Delivery status: Whatomate only queues the message, WhatsApp reports back later
+# ----------------------------------------------------------------------------
+
+STATUS_MAP = {"sent": "Sent", "delivered": "Delivered", "read": "Read", "failed": "Failed"}
+OPEN = ("Sent", "Delivered")  # can still change
+STATUS_WINDOW_DAYS = 3
+MAX_MESSAGE_PAGES = 10
+
+
+def _contact_id_from(body):
+	data = body.get("data") if isinstance(body, dict) else None
+	return (data or {}).get("contact_id") if isinstance(data, dict) else None
+
+
+def _log_contact_id(log):
+	if log.get("contact_id"):
+		return log.contact_id
+	try:
+		return _contact_id_from(json.loads(log.get("response") or "{}"))
+	except ValueError:
+		return None
+
+
+def _contact_messages(contact_id, wanted, settings):
+	"""{whatomate id: message} for the contact, paging until every wanted id is found."""
+	found = {}
+	for page in range(1, MAX_MESSAGE_PAGES + 1):
+		body = whatomate.request(
+			"GET", f"/api/contacts/{contact_id}/messages", params={"limit": 100, "page": page}, settings=settings
+		)
+		data = body.get("data") if isinstance(body, dict) else None
+		data = data if isinstance(data, dict) else {}
+		for m in data.get("messages") or []:
+			if m.get("id"):
+				found[m["id"]] = m
+		if wanted <= found.keys() or not data.get("has_more"):
+			break
+	return found
+
+
+def refresh_statuses(names=None):
+	"""Ask Whatomate what WhatsApp reported for sent messages and update their logs.
+	A failure is also noted on the record's timeline. Returns the number of logs that changed."""
+	filters = {"status": ["in", OPEN], "message_id": ["is", "set"]}
+	if names:
+		filters["name"] = ["in", list(names)]
+	else:
+		filters["creation"] = [">", add_days(now_datetime(), -STATUS_WINDOW_DAYS)]
+	logs = frappe.get_all(
+		LOG, filters=filters, fields=["name", "status", "message_id", "contact_id", "response", "template"], limit=500
+	)
+	by_contact = defaultdict(list)
+	for log in logs:
+		contact_id = _log_contact_id(log)
+		if contact_id:
+			by_contact[contact_id].append(log)
+	if not by_contact:
+		return 0
+
+	settings = whatomate.get_settings()
+	changed = 0
+	for contact_id, items in by_contact.items():
+		try:
+			messages = _contact_messages(contact_id, {log.message_id for log in items}, settings)
+		except whatomate.WhatomateError:
+			frappe.log_error(title=f"WhatsApp status check failed for Whatomate contact {contact_id}")
+			continue
+		for log in items:
+			m = messages.get(log.message_id)
+			if not m:
+				continue
+			values = {"status_checked_on": now_datetime(), "contact_id": contact_id, "wamid": m.get("wamid") or None}
+			new = STATUS_MAP.get((m.get("status") or "").lower())
+			if new and new != log.status:
+				values["status"] = new
+				if new == "Failed":
+					values["error"] = (m.get("error_message") or "WhatsApp could not deliver the message.")[:1000]
+				changed += 1
+			frappe.db.set_value(LOG, log.name, values, update_modified=bool(values.get("status")))
+			if values.get("status") == "Failed":
+				_note_on_timeline(frappe.get_doc(LOG, log.name), frappe.get_cached_doc(TEMPLATE, log.template))
+	return changed
+
+
+def scheduled_status_refresh():
+	if cint(frappe.db.get_single_value(whatomate.SETTINGS, "enabled")):
+		refresh_statuses()
+
+
+@frappe.whitelist()
+def check_status(names):
+	"""Status check for the given logs, from the log form or a record's Message History."""
+	names = parse_json(names) if isinstance(names, str) else names
+	for name in names or []:
+		log = frappe.get_doc(LOG, name)
+		if log.reference_doctype and log.reference_name:
+			frappe.has_permission(log.reference_doctype, "read", doc=log.reference_name, throw=True)
+		else:
+			log.check_permission("read")
+	return refresh_statuses(names)
 
 
 def queue_for_event(event, template, overrides=None, resend=0, user=None, pdf_output=None, header=None):

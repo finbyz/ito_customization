@@ -17,6 +17,9 @@
   "error",
   "column_break_detail",
   "message_id",
+  "wamid",
+  "contact_id",
+  "status_checked_on",
   "sent_by",
   "sent_on",
   "section_header",
@@ -29,7 +32,7 @@
   "response"
  ],
  "links": [],
- "modified": "2026-12-07 18:00:00.000000",
+ "modified": "2026-12-07 22:00:00.000000",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "owner": "Administrator",
@@ -46,11 +49,12 @@
    "fieldname": "status",
    "fieldtype": "Select",
    "label": "Status",
-   "options": "Queued\nSent\nFailed\nSkipped",
+   "options": "Queued\nSent\nDelivered\nRead\nFailed\nSkipped",
    "default": "Queued",
    "read_only": 1,
    "in_list_view": 1,
-   "in_standard_filter": 1
+   "in_standard_filter": 1,
+   "description": "Sent: Whatomate accepted it. Delivered / Read / Failed: what WhatsApp reported back."
   },
   {
    "fieldname": "template",
@@ -128,6 +132,24 @@
    "fieldname": "message_id",
    "fieldtype": "Data",
    "label": "Whatomate Message ID",
+   "read_only": 1
+  },
+  {
+   "fieldname": "wamid",
+   "fieldtype": "Data",
+   "label": "WhatsApp Message ID",
+   "read_only": 1
+  },
+  {
+   "fieldname": "contact_id",
+   "fieldtype": "Data",
+   "label": "Whatomate Contact ID",
+   "read_only": 1
+  },
+  {
+   "fieldname": "status_checked_on",
+   "fieldtype": "Datetime",
+   "label": "Status Checked On",
    "read_only": 1
   },
   {
