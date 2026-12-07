@@ -36,6 +36,13 @@ def tiny_pdf():
 	return out.getvalue()
 
 
+# 1x1 transparent PNG
+PNG = bytes.fromhex(
+	"89504e470d0a1a0a0000000d4948445200000001000000010806000000"
+	"1f15c4890000000d49444154789c6360000002000105fe02fea70000000049454e44ae426082"
+)
+
+
 def template_json(name, body, language="en", status="APPROVED", **extra):
 	return {"id": f"id-{name}-{language}", "name": name, "language": language, "status": status,
 		"category": "UTILITY", "body_content": body, **extra}
@@ -358,12 +365,38 @@ class TestDocumentWhatsApp(WhatomateTestBase):
 			"comment_type": "Info"}, pluck="content")
 		self.assertTrue(any("WhatsApp sent" in n and res["log"] in n for n in notes))
 
-	def test_registration_rejects_image_header(self):
+	def test_registration_header_rules(self):
 		img = frappe.get_doc({"doctype": "Whatomate Template", "template_name": f"wa_img_{frappe.generate_hash(length=6)}",
 			"language": "en", "status": "APPROVED", "active": 1, "header_type": "IMAGE", "body": "Offer"}).insert(ignore_permissions=True)
-		with self.assertRaises(frappe.ValidationError):
+		with self.assertRaises(frappe.ValidationError):  # image header, no image chosen
 			whatsapp_outputs.check_header(img)
 		with self.assertRaises(frappe.ValidationError):  # document header without a PDF chosen
 			whatsapp_outputs.check_header(self.pdf_template)
 		self.assertIsNone(whatsapp_outputs.check_header(self.template))
+
+		pdf = frappe.get_doc({"doctype": "File", "file_name": "notes.pdf", "content": tiny_pdf(), "is_private": 1}).insert(ignore_permissions=True)
+		with self.assertRaises(frappe.ValidationError):  # a PDF is not an image
+			whatsapp_outputs.check_header(img, header_file=pdf.file_url)
+		pdf.db_set("owner", "Guest")  # someone else's unattached file
+		with self.assertRaises(frappe.ValidationError):
+			whatsapp_outputs.check_header(self.pdf_template, header_file=pdf.file_url)
 		frappe.clear_last_message()
+
+	def test_bulk_send_with_image(self):
+		img = frappe.get_doc({"doctype": "Whatomate Template", "template_name": f"wa_img_{frappe.generate_hash(length=6)}",
+			"language": "en", "status": "APPROVED", "active": 1, "header_type": "IMAGE", "body": "Offer"}).insert(ignore_permissions=True)
+		event = frappe.get_doc({"doctype": "ITO Event", "event_name": f"WA Img {frappe.generate_hash(length=6)}",
+			"status": "Draft", "venue_name": "Hall", "event_date": "2026-12-20"}).insert(ignore_permissions=True)
+		reg = frappe.get_doc({"doctype": "Web Forms Registration", "event": event.name, "full_name": "Ravi Kumar",
+			"mobile_number": "9876501234", "status": "Approve"}).insert(ignore_permissions=True)
+		banner = frappe.get_doc({"doctype": "File", "file_name": "banner.png", "content": PNG, "is_private": 1,
+			"attached_to_doctype": "ITO Event", "attached_to_name": event.name}).insert(ignore_permissions=True)
+
+		listed = whatsapp_outputs.get_header_files("IMAGE", docname=reg.name)
+		self.assertEqual([f.file_url for f in listed["files"]], [banner.file_url])
+
+		res = whatsapp_outputs.bulk_send([reg.name], img.name, header_file=banner.file_url)
+		self.assertEqual(res["queued"], [reg.name])
+		log = frappe.get_all(LOG, filters={"reference_name": reg.name, "template": img.name},
+			fields=["header_source", "header_file", "header_file_name"])[0]
+		self.assertEqual((log.header_source, log.header_file, log.header_file_name), ("File", banner.file_url, "banner.png"))

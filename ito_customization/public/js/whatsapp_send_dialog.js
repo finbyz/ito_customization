@@ -99,6 +99,13 @@ ito_whatsapp.open_send_dialog = function (opts) {
 				hidden: 1,
 				description: __("This template has a document header: each person gets their own copy of this PDF."),
 			},
+			{
+				fieldname: "header_file",
+				fieldtype: "Select",
+				label: __("Image to Send"),
+				hidden: 1,
+				onchange: () => on_header_file_change(),
+			},
 			{ fieldname: "header_note", fieldtype: "HTML" },
 			{
 				fieldname: "sec_vars",
@@ -154,13 +161,18 @@ ito_whatsapp.open_send_dialog = function (opts) {
 		});
 	}
 
+	let header_files = [];
+	let header_event = null;
+	let can_attach = false;
+	const UPLOAD = "__upload__";
+	const EXTS = { IMAGE: [".jpg", ".jpeg", ".png"], VIDEO: [".mp4", ".3gp"] };
+
 	function setup_header() {
 		const kind = details.header_type || "";
 		const $note = d.fields_dict.header_note.$wrapper.empty();
 		d.set_df_property("pdf_output", "hidden", kind !== "DOCUMENT");
-		if (kind === "IMAGE" || kind === "VIDEO") {
-			$note.html(`<div class="ito-wa-err">${__("This template has an {0} header and cannot be sent from here. Pick another template.", [kind.toLowerCase()])}</div>`);
-		}
+		d.set_df_property("header_file", "hidden", !EXTS[kind]);
+		if (EXTS[kind]) return load_header_files(kind);
 		if (kind !== "DOCUMENT") return;
 		frappe.call({
 			method: `${ito_whatsapp.API}.get_pdf_outputs`,
@@ -172,6 +184,60 @@ ito_whatsapp.open_send_dialog = function (opts) {
 				else $note.html(`<div class="ito-wa-err">${__("This event has no output with a Print Format, so there is no PDF to send.")}</div>`);
 			},
 		});
+	}
+
+	function load_header_files(kind, select_url) {
+		const is_image = kind === "IMAGE";
+		d.set_df_property("header_file", "label", is_image ? __("Image to Send") : __("Video to Send"));
+		d.set_df_property(
+			"header_file",
+			"description",
+			is_image
+				? __("This template starts with a picture. Everyone in this send gets the same image (JPG or PNG).")
+				: __("This template starts with a video. Everyone in this send gets the same video (MP4).")
+		);
+		frappe.call({
+			method: `${ito_whatsapp.API}.get_header_files`,
+			args: { kind, event: is_event ? opts.event : null, docname: opts.docname || null },
+			callback(r) {
+				const m = r.message || {};
+				header_event = m.event;
+				can_attach = m.can_attach;
+				const seen = new Set();
+				header_files = header_files.concat(m.files || []).filter((f) => !seen.has(f.file_url) && seen.add(f.file_url));
+				const options = header_files
+					.filter((f) => EXTS[kind].some((e) => (f.file_name || "").toLowerCase().endsWith(e)))
+					.map((f) => ({ value: f.file_url, label: f.file_name }));
+				// Always start empty: the user picks on purpose (a registration's own files, such as a profile photo,
+				// are listed too and must never go out by default), and the upload window only opens when asked for.
+				options.unshift({ value: "", label: is_image ? __("Choose an image...") : __("Choose a video...") });
+				options.push({ value: UPLOAD, label: is_image ? __("Upload an image...") : __("Upload a video...") });
+				d.set_df_property("header_file", "options", options);
+				d.set_value("header_file", select_url || options[0].value);
+			},
+		});
+	}
+
+	function on_header_file_change() {
+		const kind = details && details.header_type;
+		if (d.get_value("header_file") !== UPLOAD) return details && refresh_preview();
+		new frappe.ui.FileUploader({
+			// Kept on the event, so the next send can pick it again.
+			...(can_attach && header_event ? { doctype: "ITO Event", docname: header_event } : {}),
+			folder: "Home/Attachments",
+			restrictions: { allowed_file_types: EXTS[kind] },
+			on_success(file) {
+				header_files.unshift({ file_name: file.file_name, file_url: file.file_url });
+				load_header_files(kind, file.file_url);
+			},
+		});
+	}
+
+	function header_file_label() {
+		const url = d.get_value("header_file");
+		const f = header_files.find((x) => x.file_url === url);
+		const icon = details.header_type === "IMAGE" ? "🖼️" : "🎬";
+		return f ? `${icon} ${f.file_name}` : `⚠️ ${__("No file chosen")}`;
 	}
 
 	function refresh_summary() {
@@ -214,6 +280,7 @@ ito_whatsapp.open_send_dialog = function (opts) {
 				if (!p) return;
 				const esc = frappe.utils.escape_html;
 				if (details && details.header_type === "DOCUMENT") p.header = `📄 ${d.get_value("pdf_output") || __("PDF")}`;
+				if (details && EXTS[details.header_type]) p.header = header_file_label();
 				$p.html(`
 					<div class="ito-wa-meta">${__("As {0} ({1}) would get it. Nothing is sent.", [esc(p.full_name || p.docname), esc(p.phone || __("no valid mobile"))])}</div>
 					${p.error ? `<div class="ito-wa-err">${esc(p.error)}</div>` : ""}
@@ -230,6 +297,12 @@ ito_whatsapp.open_send_dialog = function (opts) {
 			frappe.msgprint(__("Fill in a value for {0}.", [empty.map((r) => `{{${r.variable}}}`).join(", ")]));
 			return;
 		}
+		const kind = details && details.header_type;
+		const file = d.get_value("header_file");
+		if (EXTS[kind] && (!file || file === UPLOAD)) {
+			frappe.msgprint(kind === "IMAGE" ? __("Choose the image to send with this template.") : __("Choose the video to send with this template."));
+			return;
+		}
 		const msg = is_event
 			? __("Send this WhatsApp message to {0} approved registration(s) of {1}?", [d._will_send ?? "?", opts.event])
 			: opts.mode === "bulk"
@@ -239,7 +312,13 @@ ito_whatsapp.open_send_dialog = function (opts) {
 	}
 
 	function send(template) {
-		const args = { template, overrides: overrides(), pdf_output: d.get_value("pdf_output") || null };
+		const kind = details && details.header_type;
+		const args = {
+			template,
+			overrides: overrides(),
+			pdf_output: kind === "DOCUMENT" ? d.get_value("pdf_output") || null : null,
+			header_file: EXTS[kind] ? d.get_value("header_file") || null : null,
+		};
 		let method;
 		if (is_event) {
 			method = "send_for_event";

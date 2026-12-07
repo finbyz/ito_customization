@@ -133,46 +133,78 @@ def header_type(template_doc):
 	return (template_doc.header_type or "").upper()
 
 
-def check_header(template_doc, pdf_output=None, event=None):
-	"""Registration sends can carry an event output's PDF (the E-Pass) in a document header, nothing else.
-	Returns the output row to attach, or None for a template without a media header."""
+MEDIA = ("IMAGE", "DOCUMENT", "VIDEO")
+FILE_KINDS = {
+	"DOCUMENT": (".pdf",),
+	"IMAGE": (".jpg", ".jpeg", ".png"),
+	"VIDEO": (".mp4", ".3gp"),
+}
+WHAT = {"DOCUMENT": "a PDF", "IMAGE": "an image (JPG or PNG)", "VIDEO": "a video (MP4)"}
+
+
+def file_header(file_url, kind):
+	"""Log fields for a chosen header file. The file must suit the header and be one the user may use:
+	their own upload, or a file of an ITO Event or registration they can read."""
+	file = frappe.db.get_value(
+		"File", {"file_url": file_url}, ["file_name", "file_url", "owner", "attached_to_doctype", "attached_to_name"], as_dict=True
+	) if file_url else None
+	if not file:
+		frappe.throw(f"Choose {WHAT[kind]} to send with this template.")
+	if not (file.file_name or "").lower().endswith(FILE_KINDS[kind]):
+		frappe.throw(f"This template's header needs {WHAT[kind]}. {file.file_name} is not one.")
+	allowed = file.owner == frappe.session.user or (
+		file.attached_to_doctype in (EVENT_DOCTYPE, DOCTYPE)
+		and file.attached_to_name
+		and frappe.has_permission(file.attached_to_doctype, "read", doc=file.attached_to_name)
+	)
+	if not allowed:
+		frappe.throw(f"You cannot send {file.file_name}. Upload the file yourself, or pick one attached to the event.")
+	return {"header_source": "File", "header_file": file.file_url, "header_file_name": file.file_name}
+
+
+def check_header(template_doc, pdf_output=None, event=None, header_file=None):
+	"""What goes in the template's header, checked once before a send.
+	DOCUMENT: an event output's PDF (each person gets their own, e.g. the E-Pass) or one chosen PDF.
+	IMAGE / VIDEO: one chosen file, the same for everyone.
+	Returns the file's log fields, {} for a per-person PDF, or None for a template without a media header."""
 	kind = header_type(template_doc)
-	if kind not in ("IMAGE", "DOCUMENT", "VIDEO"):
+	if kind not in MEDIA:
 		return None
-	if kind != "DOCUMENT":
-		frappe.throw(
-			f"{template_doc.template_name} has an {kind.lower()} header, which cannot be sent to registrations. "
-			"Pick a template without an image or video header, or one with a document header for the E-Pass."
-		)
-	if not pdf_output:
-		frappe.throw(f"{template_doc.template_name} has a document header. Choose the PDF to send with it.")
-	if event:
-		row = find_output(event, pdf_output)
-		if not row or not row.print_format:
-			frappe.throw(f"{pdf_output} has no Print Format on this event, so there is no PDF to send.")
-		return row
-	return frappe._dict(output_name=pdf_output)
+	if kind == "DOCUMENT" and pdf_output and not header_file:
+		if event:
+			row = find_output(event, pdf_output)
+			if not row or not row.print_format:
+				frappe.throw(f"{pdf_output} has no Print Format on this event, so there is no PDF to send.")
+		return {}
+	return file_header(header_file, kind)
 
 
-def queue_message(doc, template_doc, settings, overrides=None, check_permission=True, pdf_output=None):
+def queue_message(doc, template_doc, settings, overrides=None, check_permission=True, pdf_output=None, header=None):
 	"""Check, render and queue one message. Returns (log name or None, skip reason or None).
-	pdf_output: event output whose PDF goes in the template's document header (e.g. "E-Pass")."""
+	pdf_output: event output whose PDF goes in the template's document header (e.g. "E-Pass").
+	header: log fields of a file chosen for the header (from check_header), the same for everyone."""
 	event = event_for(doc)
 	phone = phone_for(doc, settings)
 	reason = block_reason(doc, phone, check_permission=check_permission)
 	if reason:
 		return None, reason
 
-	header = {}
-	if header_type(template_doc) == "DOCUMENT":
-		row = find_output(event, pdf_output) if pdf_output else None
+	kind = header_type(template_doc)
+	if header:
+		header = dict(header)
+	elif kind == "DOCUMENT" and pdf_output:
+		row = find_output(event, pdf_output)
 		if not row or not row.print_format:
-			return None, f"{pdf_output or 'The PDF'} is not set up for this registration's event"
+			return None, f"{pdf_output} is not set up for this registration's event"
 		header = {
 			"header_source": "Document PDF",
 			"print_format": row.print_format,
 			"header_file_name": f"{pdf_file_name(doc, row.output_name)}.pdf",
 		}
+	elif kind in MEDIA:
+		return None, f"No file chosen for the template's {kind.lower()} header"
+	else:
+		header = {}
 
 	try:
 		params = render_params(template_doc, _context(doc, event), overrides)
@@ -271,7 +303,7 @@ def _note_on_timeline(log, template_doc):
 		frappe.log_error(title=f"WhatsApp timeline note failed for {log.name}")
 
 
-def queue_for_event(event, template, overrides=None, resend=0, user=None, pdf_output=None):
+def queue_for_event(event, template, overrides=None, resend=0, user=None, pdf_output=None, header=None):
 	"""Queue the template for every approved registration of the event. Returns {queued, skipped}."""
 	template_doc = get_template(template)
 	settings = whatomate.get_settings()
@@ -283,7 +315,7 @@ def queue_for_event(event, template, overrides=None, resend=0, user=None, pdf_ou
 			skipped.append({"name": name, "reason": "Already sent"})
 			continue
 		doc = frappe.get_doc(DOCTYPE, name)
-		log, reason = queue_message(doc, template_doc, settings, overrides, pdf_output=pdf_output)
+		log, reason = queue_message(doc, template_doc, settings, overrides, pdf_output=pdf_output, header=header)
 		if log:
 			queued.append(name)
 		else:
@@ -335,6 +367,43 @@ def get_pdf_outputs(event=None, docname=None):
 		frappe.has_permission(DOCTYPE, "read", throw=True)
 		event = get_active_event()
 	return [row.output_name for row in get_outputs(event) if row.print_format] if event else []
+
+
+@frappe.whitelist()
+def get_header_files(kind, event=None, docname=None):
+	"""Images / videos / PDFs attached to the event (and the registration), for the header picker.
+	Also returns the event, so a new upload is kept on it for next time."""
+	from ito_customization.ito_customization.doc_events.event_outputs import get_active_event
+
+	kind = (kind or "").upper()
+	if kind not in MEDIA:
+		return {"event": None, "files": []}
+	targets = []
+	if docname:
+		doc = frappe.get_doc(DOCTYPE, docname)
+		doc.check_permission("read")
+		event = event_for(doc)
+		targets.append((DOCTYPE, docname))
+	elif event:
+		frappe.has_permission(EVENT_DOCTYPE, "read", doc=event, throw=True)
+	else:
+		frappe.has_permission(DOCTYPE, "read", throw=True)
+		event = get_active_event()
+	if event:
+		targets.append((EVENT_DOCTYPE, event))
+
+	files = []
+	for dt, name in targets:
+		for f in frappe.get_all(
+			"File",
+			filters={"attached_to_doctype": dt, "attached_to_name": name, "is_folder": 0},
+			fields=["file_name", "file_url"],
+			order_by="creation desc",
+			limit=50,
+		):
+			if (f.file_name or "").lower().endswith(FILE_KINDS[kind]):
+				files.append(f)
+	return {"event": event, "can_attach": bool(event and frappe.has_permission(EVENT_DOCTYPE, "write", doc=event)), "files": files}
 
 
 @frappe.whitelist()
@@ -401,17 +470,17 @@ def get_event_audience(event, template=None, resend=0):
 
 
 @frappe.whitelist()
-def send_for_event(event, template, overrides=None, resend=0, pdf_output=None):
+def send_for_event(event, template, overrides=None, resend=0, pdf_output=None, header_file=None):
 	"""Queue the template for the event's approved registrations. Large events are queued in the background,
 	and the result then arrives as the realtime event "whatsapp_event_send_done"."""
 	frappe.has_permission(EVENT_DOCTYPE, "write", doc=event, throw=True)
 	frappe.has_permission(DOCTYPE, "write", throw=True)
-	check_header(get_template(template), pdf_output, event)
+	header = check_header(get_template(template), pdf_output, event, header_file)
 	whatomate.get_settings()
 
 	audience = get_event_audience(event, template, resend)
 	if audience["approved"] <= INLINE_LIMIT:
-		return {"background": False, **queue_for_event(event, template, overrides, resend, pdf_output=pdf_output)}
+		return {"background": False, **queue_for_event(event, template, overrides, resend, pdf_output=pdf_output, header=header)}
 
 	frappe.enqueue(
 		"ito_customization.ito_customization.doc_events.whatsapp_outputs.queue_for_event",
@@ -422,6 +491,7 @@ def send_for_event(event, template, overrides=None, resend=0, pdf_output=None):
 		overrides=_parse(overrides),
 		resend=cint(resend),
 		pdf_output=pdf_output,
+		header=header,
 		user=frappe.session.user,
 		enqueue_after_commit=True,
 		job_id=f"whatsapp_event_send::{event}::{template}",
@@ -431,24 +501,24 @@ def send_for_event(event, template, overrides=None, resend=0, pdf_output=None):
 
 
 @frappe.whitelist()
-def send_for_registration(docname, template, overrides=None, pdf_output=None):
+def send_for_registration(docname, template, overrides=None, pdf_output=None, header_file=None):
 	"""Queue one message for one registration, even if it was sent before."""
 	doc = frappe.get_doc(DOCTYPE, docname)
 	doc.check_permission("write")
 	template_doc = get_template(template)
-	check_header(template_doc, pdf_output, event_for(doc))
-	log, reason = queue_message(doc, template_doc, whatomate.get_settings(), overrides, pdf_output=pdf_output)
+	header = check_header(template_doc, pdf_output, event_for(doc), header_file)
+	log, reason = queue_message(doc, template_doc, whatomate.get_settings(), overrides, pdf_output=pdf_output, header=header)
 	if reason:
 		frappe.throw(f"WhatsApp message cannot be sent: {reason}.")
 	return log
 
 
 @frappe.whitelist()
-def bulk_send(names, template, overrides=None, pdf_output=None):
+def bulk_send(names, template, overrides=None, pdf_output=None, header_file=None):
 	"""Queue one message for each selected registration. Records that cannot be sent are reported back."""
 	names = _parse(names) if isinstance(names, str) else names
 	template_doc = get_template(template)
-	check_header(template_doc, pdf_output)
+	header = check_header(template_doc, pdf_output, header_file=header_file)
 	settings = whatomate.get_settings()
 
 	queued, skipped = [], []
@@ -457,7 +527,7 @@ def bulk_send(names, template, overrides=None, pdf_output=None):
 			skipped.append({"name": name, "reason": "Not found"})
 			continue
 		doc = frappe.get_doc(DOCTYPE, name)
-		log, reason = queue_message(doc, template_doc, settings, overrides, pdf_output=pdf_output)
+		log, reason = queue_message(doc, template_doc, settings, overrides, pdf_output=pdf_output, header=header)
 		if log:
 			queued.append(name)
 		else:
