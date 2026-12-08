@@ -304,6 +304,7 @@ def prepare_template(doctype, name, template, recipient_name=None):
 		"template_name": t.template_name,
 		"language": t.language,
 		"header_type": (t.header_type or "").upper(),
+		"category": (t.category or "").upper(),
 		"header_text": t.header_text,
 		"body": t.body,
 		"footer": t.footer,
@@ -399,7 +400,10 @@ def get_history(doctype, name):
 	return frappe.get_all(
 		LOG,
 		filters={"reference_doctype": doctype, "reference_name": name},
-		fields=["name", "status", "template", "phone", "recipient_name", "sent_by", "creation", "sent_on", "error"],
+		fields=[
+			"name", "status", "template", "phone", "recipient_name", "sent_by", "creation", "sent_on", "error",
+			"meta_block", "retry_after", "retried_as", "emailed_to",
+		],  # fmt: skip
 		order_by="creation desc",
 		limit=20,
 	)

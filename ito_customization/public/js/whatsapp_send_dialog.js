@@ -7,6 +7,7 @@
 frappe.provide("ito_whatsapp");
 
 ito_whatsapp.API = "ito_customization.ito_customization.doc_events.whatsapp_outputs";
+ito_whatsapp.FOLLOWUP_API = "ito_customization.ito_customization.doc_events.whatsapp_followup";
 
 // Values usable in a variable. Keep in step with event_context() / render_context() in event_outputs.py.
 ito_whatsapp.PLACEHOLDERS = [
@@ -44,7 +45,17 @@ ito_whatsapp.CSS = `
 .ito-wa-sum b { font-size: 18px; display: block; }
 .ito-wa-sum .ok b { color: var(--green-600, #278f4f); }
 .ito-wa-sum .warn b { color: var(--orange-600, #c05621); }
+.ito-wa-mkt { background: var(--yellow-50, #fffbea); border: 1px solid var(--yellow-300, #f6e05e); border-radius: 6px; padding: 8px 10px; margin: 4px 0 8px; font-size: var(--text-sm); }
+.ito-wa-acts { margin-top: 4px; display: flex; gap: 6px; flex-wrap: wrap; }
 `;
+
+// Meta may hold back or never deliver a MARKETING template (frequency limit, Meta test group).
+ito_whatsapp.category_note = function (category) {
+	if ((category || "").toUpperCase() !== "MARKETING") return "";
+	return `<style>${ito_whatsapp.CSS}</style><div class="ito-wa-mkt">⚠️ ${__(
+		"This is a <b>MARKETING</b> template, so delivery is not guaranteed. Meta holds it back for numbers that had many marketing messages lately, and never delivers it to some numbers. For confirmations, passes and reminders, use a <b>UTILITY</b> template."
+	)}</div>`;
+};
 
 // Message bubble. Raw template text gets its {{variables}} highlighted.
 ito_whatsapp.bubble_html = function ({ header, body, footer }, highlight) {
@@ -92,6 +103,7 @@ ito_whatsapp.open_send_dialog = function (opts) {
 				onchange: () => refresh_summary(),
 			},
 			{ fieldname: "summary", fieldtype: "HTML" },
+			{ fieldname: "category_note", fieldtype: "HTML" },
 			{
 				fieldname: "pdf_output",
 				fieldtype: "Select",
@@ -144,6 +156,7 @@ ito_whatsapp.open_send_dialog = function (opts) {
 	function load_template() {
 		const template = d.get_value("template");
 		details = null;
+		d.fields_dict.category_note.$wrapper.html("");
 		if (!template) return;
 		frappe.call({
 			method: `${ito_whatsapp.API}.get_template_details`,
@@ -151,6 +164,7 @@ ito_whatsapp.open_send_dialog = function (opts) {
 			callback(r) {
 				if (!r.message) return;
 				details = r.message;
+				d.fields_dict.category_note.$wrapper.html(ito_whatsapp.category_note(details.category));
 				setup_header();
 				const grid = d.fields_dict.variables;
 				grid.df.data = details.variables.map((v) => ({ variable: v.variable, value: v.value }));
@@ -498,6 +512,7 @@ ito_whatsapp._document_dialog = function (frm, data) {
 				description: __("Only templates approved by Meta are listed. New ones appear within an hour of approval."),
 				onchange: () => load_template(),
 			},
+			{ fieldname: "template_note", fieldtype: "HTML" },
 			{ fieldtype: "Section Break", fieldname: "sec_header", label: __("Attachment"), hidden: 1 },
 			{ fieldname: "header_choice", fieldtype: "Select", label: __("File to Send"), onchange: () => on_header_change() },
 			{ fieldname: "header_hint", fieldtype: "HTML" },
@@ -537,6 +552,7 @@ ito_whatsapp._document_dialog = function (frm, data) {
 			callback(r) {
 				if (!r.message || r.message.name !== d.get_value("template")) return;
 				tpl = r.message;
+				d.fields_dict.template_note.$wrapper.html(ito_whatsapp.category_note(tpl.category));
 				tpl.variables.forEach((v) => {
 					if (v.variable in edited) v.value = edited[v.variable];
 				});
@@ -688,17 +704,133 @@ ito_whatsapp.show_history = function (frm) {
 								<td>${esc(m.recipient_name || "")}<div class="ito-wa-hint">+${esc(m.phone || "")}</div></td>
 								<td>${esc(m.template || "")}</td>
 								<td><span class="ito-wa-status ${esc(m.status)}">${esc(__(m.status))}</span>
-									${m.error ? `<div class="ito-wa-hint">${esc(m.error)}</div>` : ""}</td>
+									${m.error ? `<div class="ito-wa-hint">${esc(m.error.split("\n\n")[0])}</div>` : ""}
+									${ito_whatsapp.followup_buttons(m)}</td>
 								<td>${esc(frappe.user.full_name(m.sent_by))}</td>
 							</tr>`
 						)
 						.join("")}</tbody></table>`
 				: `<div class="ito-wa-hint">${__("No WhatsApp messages sent from this record yet.")}</div>`;
-			frappe.msgprint({
+			const dlg = frappe.msgprint({
 				title: __("WhatsApp Messages: {0}", [frm.doc.name]),
 				wide: true,
 				message: `<style>${ito_whatsapp.CSS}${ito_whatsapp.DOC_CSS}</style><div style="max-height:420px;overflow:auto">${body}</div>`,
 			});
+			const again = () => {
+				dlg.hide();
+				ito_whatsapp.show_history(frm);
+			};
+			dlg.$wrapper.find("[data-wa-retry]").on("click", function () {
+				ito_whatsapp.retry($(this).attr("data-wa-retry"), again);
+			});
+			dlg.$wrapper.find("[data-wa-email]").on("click", function () {
+				ito_whatsapp.email_instead($(this).attr("data-wa-email"), again);
+			});
 		},
+	});
+};
+
+// ----------------------------------------------------------------------------
+// A failed message: retry it, or send the same message by email.
+// Server side: ito_customization/doc_events/whatsapp_followup.py
+// ----------------------------------------------------------------------------
+
+// What can be done with a failed log now (log: status, meta_block, retry_after, retried_as, emailed_to).
+ito_whatsapp.followup_state = function (log) {
+	const failed = log.status === "Failed";
+	const waiting = log.retry_after && frappe.datetime.str_to_obj(log.retry_after) > new Date();
+	return {
+		can_retry: failed && !log.retried_as && log.meta_block !== "Meta experiment" && !waiting,
+		retry_from: failed && !log.retried_as && waiting ? log.retry_after : null,
+		can_email: failed && !log.emailed_to,
+	};
+};
+
+ito_whatsapp.followup_buttons = function (log) {
+	const esc = frappe.utils.escape_html;
+	const st = ito_whatsapp.followup_state(log);
+	const out = [];
+	if (st.can_retry) out.push(`<button class="btn btn-xs btn-default" data-wa-retry="${esc(log.name)}">${__("Retry")}</button>`);
+	if (st.retry_from) out.push(`<span class="ito-wa-hint">${__("Retry from {0}", [esc(frappe.datetime.str_to_user(st.retry_from))])}</span>`);
+	if (st.can_email) out.push(`<button class="btn btn-xs btn-default" data-wa-email="${esc(log.name)}">${__("Send by Email")}</button>`);
+	if (log.retried_as) out.push(`<span class="ito-wa-hint">${__("Retried as {0}", [esc(log.retried_as)])}</span>`);
+	if (log.emailed_to) out.push(`<span class="ito-wa-hint">${__("Emailed to {0}", [esc(log.emailed_to)])}</span>`);
+	return out.length ? `<div class="ito-wa-acts">${out.join("")}</div>` : "";
+};
+
+ito_whatsapp.retry = function (name, on_done) {
+	frappe.confirm(__("Send this WhatsApp message again, exactly as before?"), () =>
+		frappe.call({
+			method: `${ito_whatsapp.FOLLOWUP_API}.retry_message`,
+			args: { name },
+			freeze: true,
+			callback(r) {
+				if (r.exc) return;
+				frappe.show_alert({ message: __("Retry queued as {0}", [r.message]), indicator: "green" }, 6);
+				on_done && on_done(r.message);
+			},
+		})
+	);
+};
+
+ito_whatsapp.email_instead = function (name, on_done) {
+	frappe.call({
+		method: `${ito_whatsapp.FOLLOWUP_API}.get_email_fallback`,
+		args: { name },
+		freeze: true,
+		callback(r) {
+			if (r.exc || !r.message) return;
+			const m = r.message;
+			const d = new frappe.ui.Dialog({
+				title: __("Send by Email Instead"),
+				size: "large",
+				fields: [
+					{
+						fieldname: "email",
+						fieldtype: "Autocomplete",
+						label: __("Send To"),
+						options: m.emails,
+						default: m.emails[0] || "",
+						reqd: 1,
+						description: m.emails.length ? "" : __("No email address on the record. Type one."),
+					},
+					{ fieldname: "subject", fieldtype: "Data", label: __("Subject"), default: m.subject, reqd: 1 },
+					{ fieldname: "preview", fieldtype: "HTML" },
+				],
+				primary_action_label: __("Send Email"),
+				primary_action(values) {
+					frappe.call({
+						method: `${ito_whatsapp.FOLLOWUP_API}.send_email_fallback`,
+						args: { name, email: values.email, subject: values.subject },
+						freeze: true,
+						callback(res) {
+							if (res.exc) return;
+							d.hide();
+							frappe.show_alert({ message: __("Email queued to {0}", [res.message]), indicator: "green" }, 6);
+							on_done && on_done(res.message);
+						},
+					});
+				},
+			});
+			const esc = frappe.utils.escape_html;
+			d.fields_dict.preview.$wrapper.html(`
+				${m.emailed_to ? `<div class="text-warning small" style="margin-bottom:6px">${__("Already emailed to {0}.", [esc(m.emailed_to)])}</div>` : ""}
+				<div class="text-muted small" style="margin-bottom:6px">${__("Same text as the WhatsApp message.")}
+					${m.attachment ? __("Attachment: {0}", [esc(m.attachment)]) : ""}</div>
+				<div style="border:1px solid var(--border-color);border-radius:6px;padding:12px;max-height:320px;overflow:auto">${m.message}</div>`);
+			d.show();
+		},
+	});
+};
+
+ito_whatsapp.show_followup_result = function (title, done, skipped) {
+	const esc = frappe.utils.escape_html;
+	frappe.msgprint({
+		title,
+		indicator: skipped.length ? "orange" : "green",
+		message: `<p>${__("{0} done, {1} skipped.", [done.length, skipped.length])}</p>
+			${skipped.length ? `<table class="table table-bordered table-sm"><tbody>${skipped
+				.map((s) => `<tr><td>${esc(s.name)}</td><td>${esc(s.reason)}</td></tr>`)
+				.join("")}</tbody></table>` : ""}`,
 	});
 };

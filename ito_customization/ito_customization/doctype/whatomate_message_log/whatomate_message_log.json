@@ -22,6 +22,14 @@
   "status_checked_on",
   "sent_by",
   "sent_on",
+  "section_followup",
+  "meta_block",
+  "retry_after",
+  "retry_of",
+  "retried_as",
+  "column_break_followup",
+  "emailed_to",
+  "emailed_on",
   "section_header",
   "header_source",
   "print_format",
@@ -32,7 +40,7 @@
   "response"
  ],
  "links": [],
- "modified": "2026-12-07 22:00:00.000000",
+ "modified": "2026-12-08 05:05:38.532332",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "owner": "Administrator",
@@ -163,6 +171,57 @@
    "fieldname": "sent_on",
    "fieldtype": "Datetime",
    "label": "Sent On",
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_followup",
+   "fieldtype": "Section Break",
+   "label": "Follow-up",
+   "depends_on": "eval:doc.status==\"Failed\" || doc.retry_of || doc.emailed_to"
+  },
+  {
+   "fieldname": "meta_block",
+   "fieldtype": "Select",
+   "label": "Blocked by Meta",
+   "options": "\nMarketing limit\nMeta experiment",
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "retry_after",
+   "fieldtype": "Datetime",
+   "label": "Retry After",
+   "read_only": 1,
+   "depends_on": "eval:doc.meta_block==\"Marketing limit\""
+  },
+  {
+   "fieldname": "retry_of",
+   "fieldtype": "Link",
+   "label": "Retry Of",
+   "options": "Whatomate Message Log",
+   "read_only": 1
+  },
+  {
+   "fieldname": "retried_as",
+   "fieldtype": "Link",
+   "label": "Retried As",
+   "options": "Whatomate Message Log",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_followup",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "emailed_to",
+   "fieldtype": "Data",
+   "label": "Sent by Email To",
+   "read_only": 1
+  },
+  {
+   "fieldname": "emailed_on",
+   "fieldtype": "Datetime",
+   "label": "Sent by Email On",
    "read_only": 1
   },
   {

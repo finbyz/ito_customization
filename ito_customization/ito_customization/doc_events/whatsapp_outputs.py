@@ -12,7 +12,7 @@ import json
 from collections import defaultdict
 
 import frappe
-from frappe.utils import add_days, cint, now_datetime
+from frappe.utils import add_days, add_to_date, cint, format_datetime, now_datetime
 
 from ito_customization.ito_customization import whatomate
 from ito_customization.ito_customization.doc_events.event_outputs import (
@@ -275,7 +275,7 @@ def send_one(log_name):
 		body = whatomate.request("POST", "/api/messages/template", payload=payload, settings=settings, files=files)
 	except whatomate.WhatomateError as e:
 		log.status = "Failed"
-		log.error = str(e)[:1000]
+		log.update(failure_values(str(e)))
 		log.response = json.dumps(e.body or {}, ensure_ascii=False, indent=1)
 	else:
 		log.status = "Sent"  # accepted by Whatomate; refresh_statuses() follows it to Delivered / Read / Failed
@@ -313,6 +313,50 @@ STATUS_MAP = {"sent": "Sent", "delivered": "Delivered", "read": "Read", "failed"
 OPEN = ("Sent", "Delivered")  # can still change
 STATUS_WINDOW_DAYS = 3
 MAX_MESSAGE_PAGES = 10
+
+
+# Meta refuses some MARKETING templates outright. Whatomate passes on Meta's text, so match on that
+# (and on the error code, in case a later Whatomate version includes it).
+MARKETING_LIMIT = "Marketing limit"
+META_EXPERIMENT = "Meta experiment"
+META_BLOCKS = {
+	MARKETING_LIMIT: ("healthy ecosystem engagement", "131049"),
+	META_EXPERIMENT: ("part of an experiment", "130472"),
+}
+RETRY_AFTER_HOURS = 24  # Meta does not publish the window; a day is what it usually takes
+
+
+def meta_block(error):
+	"""MARKETING_LIMIT, META_EXPERIMENT or None for an error text from WhatsApp."""
+	text = (error or "").lower()
+	for block, needles in META_BLOCKS.items():
+		if any(n in text for n in needles):
+			return block
+	return None
+
+
+def failure_values(raw):
+	"""Log fields for a failed message: an error the team can act on, and for a Meta block its kind
+	and when a retry makes sense. Meta's own text is kept at the end."""
+	raw = (raw or "WhatsApp could not deliver the message.").strip()
+	block = meta_block(raw)
+	values = {"meta_block": block, "retry_after": None}
+	if block == MARKETING_LIMIT:
+		values["retry_after"] = add_to_date(now_datetime(), hours=RETRY_AFTER_HOURS)
+		text = (
+			"Meta held back this marketing message because the number has had several marketing messages "
+			f"from businesses recently. Retry after {format_datetime(values['retry_after'], 'd MMM, h:mm a')}, "
+			"send a UTILITY template instead, or send it by email."
+		)
+	elif block == META_EXPERIMENT:
+		text = (
+			"Meta does not deliver marketing messages to this number (it is in a Meta test group), "
+			"so retrying will not help. Send a UTILITY template instead, or send it by email."
+		)
+	else:
+		return {**values, "error": raw[:1000]}
+	values["error"] = f"{text}\n\nMeta's message: {raw}"[:1000]
+	return values
 
 
 def _contact_id_from(body):
@@ -382,7 +426,7 @@ def refresh_statuses(names=None):
 			if new and new != log.status:
 				values["status"] = new
 				if new == "Failed":
-					values["error"] = (m.get("error_message") or "WhatsApp could not deliver the message.")[:1000]
+					values.update(failure_values(m.get("error_message")))
 				changed += 1
 			frappe.db.set_value(LOG, log.name, values, update_modified=bool(values.get("status")))
 			if values.get("status") == "Failed":
@@ -521,6 +565,7 @@ def get_template_details(template):
 		"template_name": t.template_name,
 		"language": t.language,
 		"header_type": header_type(t),
+		"category": (t.category or "").upper(),
 		"header_text": t.header_text,
 		"body": t.body,
 		"footer": t.footer,

@@ -419,7 +419,7 @@ class TestDeliveryStatus(WhatomateTestBase):
 			self.assertTrue(url.endswith("/api/contacts/c-1/messages"))
 			return response({"data": {"has_more": False, "messages": [
 				{"id": "m-read", "status": "read", "wamid": "wamid.R"},
-				{"id": "m-failed", "status": "failed", "wamid": "wamid.F", "error_message": "Healthy ecosystem"},
+				{"id": "m-failed", "status": "failed", "wamid": "wamid.F", "error_message": "Invalid number"},
 				{"id": "m-pending", "status": "pending"},
 			]}})
 
@@ -428,8 +428,100 @@ class TestDeliveryStatus(WhatomateTestBase):
 		self.assertEqual(changed, 2)
 		read, failed, pending = (frappe.get_doc(LOG, n) for n in logs)
 		self.assertEqual((read.status, read.wamid), ("Read", "wamid.R"))
-		self.assertEqual((failed.status, failed.error), ("Failed", "Healthy ecosystem"))
+		self.assertEqual((failed.status, failed.error), ("Failed", "Invalid number"))
 		self.assertEqual(pending.status, "Sent")
 		notes = frappe.get_all("Comment", filters={"reference_doctype": "Contact", "reference_name": contact.name,
 			"comment_type": "Info"}, pluck="content")
 		self.assertTrue(any("WhatsApp failed" in n and failed.name in n for n in notes))
+
+
+class TestFailureFollowup(WhatomateTestBase):
+	CAP = "In order to maintain a healthy ecosystem engagement, the message failed to be delivered."
+	EXPERIMENT = "Failed to send message because this user's phone number is part of an experiment"
+
+	def _failed_log(self, meta_error, header=None):
+		t = frappe.get_doc({"doctype": "Whatomate Template", "template_name": f"wa_fu_{frappe.generate_hash(length=6)}",
+			"language": "en", "status": "APPROVED", "active": 1, "category": "MARKETING", "header_type": "TEXT",
+			"header_text": "Pass for {{1}}", "body": "Dear *{{1}}*,\nSee you.",
+			"variables": [{"variable": "1", "value": "{{ doc.first_name }}"}]}).insert(ignore_permissions=True)
+		contact = frappe.get_doc({"doctype": "Contact", "first_name": "Asha",
+			"email_ids": [{"email_id": "asha.fu@example.com", "is_primary": 1}]}).insert(ignore_permissions=True)
+		log = whatsapp_outputs.new_log("Contact", contact.name, t, "919876543210", "Queued", params={"1": "Asha"},
+			**(header or {}))
+		with patch(REQUEST, return_value=response({"data": {"id": "m-x", "contact_id": "c-x", "status": "pending"}})):
+			whatsapp_outputs.send_one(log.name)
+		messages = {"data": {"has_more": False, "messages": [{"id": "m-x", "status": "failed", "error_message": meta_error}]}}
+		with patch(REQUEST, return_value=response(messages)):
+			whatsapp_outputs.refresh_statuses([log.name])
+		return frappe.get_doc(LOG, log.name)
+
+	def test_meta_errors_are_explained(self):
+		self.assertEqual(whatsapp_outputs.meta_block(self.CAP), whatsapp_outputs.MARKETING_LIMIT)
+		self.assertEqual(whatsapp_outputs.meta_block(self.EXPERIMENT), whatsapp_outputs.META_EXPERIMENT)
+		self.assertIsNone(whatsapp_outputs.meta_block("invalid number"))
+
+		capped = self._failed_log(self.CAP)
+		self.assertEqual((capped.status, capped.meta_block), ("Failed", "Marketing limit"))
+		self.assertTrue(capped.retry_after)
+		self.assertIn("Retry after", capped.error)
+		self.assertIn(self.CAP, capped.error)  # Meta's own words are kept
+
+		test_group = self._failed_log(self.EXPERIMENT)
+		self.assertEqual(test_group.meta_block, "Meta experiment")
+		self.assertIn("retrying will not help", test_group.error)
+		self.assertFalse(test_group.retry_after)
+
+	def test_retry_rules(self):
+		from ito_customization.ito_customization.doc_events import whatsapp_followup as fu
+
+		capped = self._failed_log(self.CAP)
+		with self.assertRaises(frappe.ValidationError):
+			fu.retry_message(capped.name)  # too early
+		frappe.clear_last_message()
+
+		with self.assertRaises(frappe.ValidationError):
+			fu.retry_message(self._failed_log(self.EXPERIMENT).name)  # never works
+		frappe.clear_last_message()
+
+		capped.db_set("retry_after", frappe.utils.add_to_date(frappe.utils.now_datetime(), hours=-1))
+		new = fu.retry_message(capped.name)
+		retry = frappe.get_doc(LOG, new)
+		self.assertEqual((retry.status, retry.retry_of, retry.params, retry.phone), ("Queued", capped.name, capped.params, capped.phone))
+		self.assertEqual(frappe.db.get_value(LOG, capped.name, "retried_as"), new)
+		with self.assertRaises(frappe.ValidationError):
+			fu.retry_message(capped.name)  # only once
+		frappe.clear_last_message()
+
+		res = fu.bulk_retry([capped.name])
+		self.assertEqual(res["queued"], [])
+		self.assertIn("Already retried", res["skipped"][0]["reason"])
+
+	def test_email_fallback(self):
+		from ito_customization.ito_customization.doc_events import whatsapp_followup as fu
+
+		banner = frappe.get_doc({"doctype": "File", "file_name": "pass.png", "content": PNG, "is_private": 1}).insert(ignore_permissions=True)
+		log = self._failed_log(self.EXPERIMENT, header={"header_source": "File", "header_file": banner.file_url,
+			"header_file_name": "pass.png"})
+
+		data = fu.get_email_fallback(log.name)
+		self.assertEqual(data["emails"], ["asha.fu@example.com"])
+		self.assertEqual(data["subject"], "Pass for Asha")
+		self.assertIn("Dear <b>Asha</b>,<br>See you.", data["message"])
+		self.assertEqual(data["attachment"], "pass.png")
+
+		with patch("frappe.sendmail") as sendmail:
+			used = fu.send_email_fallback(log.name, "asha.fu@example.com", "Your pass")
+		self.assertEqual(used, "asha.fu@example.com")
+		kwargs = sendmail.call_args.kwargs
+		self.assertEqual((kwargs["recipients"], kwargs["subject"]), (["asha.fu@example.com"], "Your pass"))
+		self.assertEqual(kwargs["attachments"][0]["fname"], "pass.png")
+		self.assertEqual(kwargs["attachments"][0]["fcontent"], PNG)
+		self.assertEqual(frappe.db.get_value(LOG, log.name, "emailed_to"), "asha.fu@example.com")
+
+		with patch("frappe.sendmail"):
+			res = fu.bulk_email_fallback([log.name])
+		self.assertIn("Already emailed", res["skipped"][0]["reason"])
+
+		with self.assertRaises(frappe.ValidationError):
+			fu.send_email_fallback(log.name, "not-an-email")
+		frappe.clear_last_message()
