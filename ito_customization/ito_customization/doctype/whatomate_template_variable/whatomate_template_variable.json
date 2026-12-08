@@ -9,7 +9,7 @@
   "value"
  ],
  "links": [],
- "modified": "2026-12-07 12:00:00.000000",
+ "modified": "2026-12-08 10:20:58.877391",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "owner": "Administrator",
@@ -41,7 +41,7 @@
   {
    "fieldname": "value",
    "fieldtype": "Small Text",
-   "label": "Value",
+   "label": "Jinja (any form)",
    "in_list_view": 1,
    "columns": 5,
    "description": "Jinja, e.g. {{ doc.full_name }} or {{ event.date_long }}. Plain text works too."

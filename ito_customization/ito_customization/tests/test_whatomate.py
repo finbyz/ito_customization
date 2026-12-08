@@ -525,3 +525,178 @@ class TestFailureFollowup(WhatomateTestBase):
 		with self.assertRaises(frappe.ValidationError):
 			fu.send_email_fallback(log.name, "not-an-email")
 		frappe.clear_last_message()
+
+
+class TestMappingAndBulk(WhatomateTestBase):
+	"""Variables filled from each record's fields, bulk sends from a list, and sends to an uploaded sheet."""
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		s = frappe.get_single("Whatomate Settings")
+		s.set("enabled_doctypes", [{"document_type": "Contact", "enabled": 1, "use_contacts": 0}])
+		s.save(ignore_permissions=True)
+
+	def setUp(self):
+		self.t = frappe.get_doc({"doctype": "Whatomate Template", "template_name": f"wa_map_{frappe.generate_hash(length=6)}",
+			"language": "en", "status": "APPROVED", "active": 1, "category": "UTILITY",
+			"body": "Dear {{1}},\nCompany Name: {{2}}\nFrom {{3}}",
+			"variables": [{"variable": "1"}, {"variable": "2"}, {"variable": "3"}]}).insert(ignore_permissions=True)
+
+	def contact(self, first, phone=None, company=None):
+		return frappe.get_doc({"doctype": "Contact", "first_name": first, "company_name": company,
+			"phone_nos": [{"phone": phone, "is_primary_mobile_no": 1}] if phone else []}).insert(ignore_permissions=True)
+
+	def test_suggest_and_save_mapping(self):
+		from ito_customization.ito_customization.doc_events import whatsapp_mapping as wm
+
+		editor = wm.get_mapping_editor(self.t.name, "Contact")
+		got = {v["variable"]: v for v in editor["variables"]}
+		self.assertEqual((got["1"]["field"], got["1"]["suggested"]), ("full_name", 1))  # "Dear {{1}}"
+		self.assertEqual(got["2"]["field"], "company_name")  # "Company Name: {{2}}"
+		self.assertFalse(got["3"]["suggested"])
+
+		wm.save_mappings(self.t.name, "Contact", [
+			{"variable": "1", "value_type": "Field", "field": "first_name"},
+			{"variable": "2", "value_type": "Field", "field": "company_name"},
+			{"variable": "3", "value_type": "Fixed Text", "text": "Team ITO"},
+		])
+		with self.assertRaises(frappe.ValidationError):
+			wm.save_mappings(self.t.name, "Contact", [{"variable": "1", "value_type": "Field", "field": "no_such_field"}])
+		frappe.clear_last_message()
+
+		t = frappe.get_doc("Whatomate Template", self.t.name)
+		c = self.contact("Asha", company="St Paul's")
+		self.assertEqual(wm.mapped_values(t, c, wm.context_for(c)), {"1": "Asha", "2": "St Paul's", "3": "Team ITO"})
+		self.assertEqual(wm.unmapped(t, "Contact"), [])
+		self.assertEqual(wm.unmapped(t, "ToDo"), ["1", "2", "3"])
+
+		todo = frappe.get_doc({"doctype": "ToDo", "description": "x", "date": "2026-11-23"}).insert(ignore_permissions=True)
+		self.assertEqual(wm.field_text(todo, "date"), "23 November 2026")
+
+		prepared = whatsapp_documents.prepare_template("Contact", c.name, self.t.name)
+		self.assertEqual([v["value"] for v in prepared["variables"]], ["Asha", "St Paul's", "Team ITO"])
+
+	def test_bulk_send_from_list(self):
+		from ito_customization.ito_customization.doc_events import whatsapp_mapping as wm
+
+		wm.save_mappings(self.t.name, "Contact", [
+			{"variable": "1", "value_type": "Field", "field": "first_name"},
+			{"variable": "2", "value_type": "Field", "field": "company_name"},
+		])
+		ok = self.contact("Asha", "9876500001", "St Paul's")
+		no_company = self.contact("Ravi", "9876500002")
+		no_phone = self.contact("Meena", company="DPS")
+		names = [ok.name, no_company.name, no_phone.name]
+
+		check = whatsapp_documents.bulk_prepare("Contact", names, self.t.name, overrides={"3": "Team ITO"})
+		rows = {r["name"]: r for r in check["rows"]}
+		self.assertEqual(check["ready"], 1)
+		self.assertEqual(check["unmapped"], ["3"])
+		self.assertEqual(rows[ok.name]["values"], {"1": "Asha", "2": "St Paul's", "3": "Team ITO"})
+		self.assertIn("{{2}}", rows[no_company.name]["reason"])
+		self.assertEqual(rows[no_phone.name]["reason"], "No valid mobile number")
+
+		res = whatsapp_documents.bulk_send("Contact", names, self.t.name, overrides={"3": "Team ITO"})
+		self.assertEqual(res["queued"], [ok.name])
+		self.assertEqual(len(res["skipped"]), 2)
+		log = frappe.get_all(LOG, filters={"reference_name": ok.name, "template": self.t.name}, fields=["phone", "params", "recipient_name"])[0]
+		self.assertEqual((log.phone, json.loads(log.params)["1"]), ("919876500001", "Asha"))
+
+		again = whatsapp_documents.bulk_prepare("Contact", [ok.name], self.t.name, overrides={"3": "x"})
+		self.assertEqual(again["rows"][0]["reason"], "Already got this template")
+		self.assertEqual(whatsapp_documents.bulk_prepare("Contact", [ok.name], self.t.name, overrides={"3": "x"}, skip_sent=0)["ready"], 1)
+
+	def test_send_to_uploaded_sheet(self):
+		from ito_customization.ito_customization.doc_events import whatsapp_list_send as ls
+
+		csv = "Mobile,Name,{{1}},{{2}},3\n9876500011,Asha,Asha,St Paul's,ITO\n9876500011,Dup,A,B,C\nabc,Bad,A,B,C\n9876500012,Ravi,Ravi,,ITO\n"
+		sheet = frappe.get_doc({"doctype": "File", "file_name": "list.csv", "content": csv, "is_private": 1}).insert(ignore_permissions=True)
+		check = ls.prepare_list(self.t.name, sheet.file_url)
+		self.assertEqual(check["ready"], 1)
+		reasons = [r["reason"] for r in check["rows"]]
+		self.assertIsNone(reasons[0])
+		self.assertIn("Same number", reasons[1])
+		self.assertIn("Not a valid mobile", reasons[2])
+		self.assertIn("{{2}}", reasons[3])
+
+		res = ls.send_list(self.t.name, sheet.file_url)
+		self.assertEqual((res["background"], res["queued"]), (False, ["Row 2"]))
+		log = frappe.get_all(LOG, filters={"reference_doctype": "File", "reference_name": sheet.name}, fields=["phone", "recipient_name", "params"])[0]
+		self.assertEqual((log.phone, log.recipient_name), ("919876500011", "Asha"))
+		self.assertEqual(json.loads(log.params), {"1": "Asha", "2": "St Paul's", "3": "ITO"})
+
+	def test_registration_uses_mapping(self):
+		from ito_customization.ito_customization.doc_events import whatsapp_mapping as wm
+
+		wm.save_mappings(self.t.name, "Web Forms Registration", [
+			{"variable": "1", "value_type": "Field", "field": "full_name"},
+			{"variable": "2", "value_type": "Expression", "text": "{{ event.venue_name }}"},
+			{"variable": "3", "value_type": "Fixed Text", "text": "ITO"},
+		])
+		event = frappe.get_doc({"doctype": "ITO Event", "event_name": f"WA Map {frappe.generate_hash(length=6)}",
+			"status": "Draft", "venue_name": "Grand Hall", "event_date": "2026-12-20"}).insert(ignore_permissions=True)
+		reg = frappe.get_doc({"doctype": "Web Forms Registration", "event": event.name, "full_name": "Ravi Kumar",
+			"mobile_number": "9876501299", "status": "Approve"}).insert(ignore_permissions=True)
+		t = frappe.get_doc("Whatomate Template", self.t.name)
+		p = whatsapp_outputs.preview(self.t.name, docname=reg.name)
+		self.assertEqual(p["params"], {"1": "Ravi Kumar", "2": "Grand Hall", "3": "ITO"})
+		p = whatsapp_outputs.preview(self.t.name, docname=reg.name, overrides={"3": "Team ITO", "1": ""})
+		self.assertEqual((p["params"]["1"], p["params"]["3"]), ("Ravi Kumar", "Team ITO"))
+		self.assertEqual(whatsapp_outputs.get_template_details(t.name)["unmapped"], [])
+
+	def test_sends_go_out_in_batches(self):
+		frappe.local.flags.pop("whatsapp_pending", None)
+		for i in range(30):
+			whatsapp_outputs.enqueue_send(f"LOG-{i}")
+		with patch("frappe.enqueue") as enqueue:
+			whatsapp_outputs._flush_pending()
+		self.assertEqual([len(c.kwargs["log_names"]) for c in enqueue.call_args_list], [25, 5])
+		self.assertIsNone(frappe.local.flags.get("whatsapp_pending"))
+
+	def test_pdf_link_variable(self):
+		from urllib.parse import parse_qs, urlparse
+
+		from ito_customization.ito_customization.doc_events import whatsapp_mapping as wm
+
+		t = frappe.get_doc({"doctype": "Whatomate Template", "template_name": f"wa_pdf_link_{frappe.generate_hash(length=6)}",
+			"language": "en", "status": "APPROVED", "active": 1, "body": "Dear {{1}}, download your pass here: {{2}}",
+			"variables": [{"variable": "1"}, {"variable": "2"}]}).insert(ignore_permissions=True)
+		got = {v["variable"]: v for v in wm.get_mapping_editor(t.name, "Contact")["variables"]}
+		self.assertEqual((got["2"]["value_type"], got["2"]["field"]), ("PDF Link", "pdf:" + wm.print_formats("Contact")[0]))
+
+		wm.save_mappings(t.name, "Contact", [
+			{"variable": "1", "value_type": "Field", "field": "first_name"},
+			{"variable": "2", "value_type": "PDF Link", "field": "pdf:Standard"},
+		])
+		with self.assertRaises(frappe.ValidationError):
+			wm.save_mappings(t.name, "Contact", [{"variable": "2", "value_type": "PDF Link", "field": "pdf:No Such Format"}])
+		frappe.clear_last_message()
+
+		c = self.contact("Asha", "9876500031")
+		check = whatsapp_documents.bulk_prepare("Contact", [c.name], t.name)
+		self.assertEqual(check["ready"], 1)
+		self.assertIn("[link to the Standard PDF", check["rows"][0]["values"]["2"])
+		self.assertFalse(frappe.db.exists("Document Share Key", {"reference_doctype": "Contact", "reference_docname": c.name}))
+
+		whatsapp_documents.bulk_send("Contact", [c.name], t.name)
+		params = json.loads(frappe.get_all(LOG, filters={"reference_name": c.name, "template": t.name}, pluck="params")[0])
+		url = urlparse(params["2"])
+		self.assertTrue(url.path.endswith("/api/method/frappe.utils.print_format.download_pdf"))
+		query = {k: v[0] for k, v in parse_qs(url.query).items()}
+		self.assertEqual((query["doctype"], query["name"]), ("Contact", c.name))
+		self.assertNotIn("format", query)  # Standard
+
+		# The key lets someone who is not logged in open the PDF.
+		from frappe.www.printview import validate_print_permission
+
+		frappe.set_user("Guest")
+		try:
+			frappe.form_dict.key = query["key"]
+			validate_print_permission(frappe.get_doc("Contact", c.name))
+			frappe.form_dict.key = "wrong-key"
+			with self.assertRaises(frappe.PermissionError):
+				validate_print_permission(frappe.get_doc("Contact", c.name))
+		finally:
+			frappe.form_dict.pop("key", None)
+			frappe.set_user("Administrator")

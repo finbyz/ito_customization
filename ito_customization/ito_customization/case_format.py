@@ -41,6 +41,7 @@ SYSTEM_SKIP = {
     "Whatomate Template",
     "Whatomate Template Variable",
     "Whatomate Enabled DocType",
+    "Whatomate Variable Mapping",
     "Whatomate Message Log",
 }
 SKIP_FIELDNAMES = {

@@ -18,6 +18,14 @@
   "body",
   "footer",
   "buttons",
+  "section_mapping",
+  "mapping_summary",
+  "mappings",
+  "section_attachment",
+  "document_header",
+  "event_output",
+  "column_break_attachment",
+  "header_file",
   "section_variables",
   "variables",
   "placeholder_guide",
@@ -27,7 +35,7 @@
   "last_synced_on"
  ],
  "links": [],
- "modified": "2026-12-07 12:00:00.000000",
+ "modified": "2026-12-08 10:20:58.877391",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "owner": "Administrator",
@@ -135,10 +143,62 @@
    "read_only": 1
   },
   {
+   "fieldname": "section_mapping",
+   "fieldtype": "Section Break",
+   "label": "Fill Variables From",
+   "description": "For each form, which field fills each variable. Bulk sends use this for every record, so nothing is typed per person."
+  },
+  {
+   "fieldname": "mapping_summary",
+   "fieldtype": "HTML",
+   "label": "Mapping Summary"
+  },
+  {
+   "fieldname": "mappings",
+   "fieldtype": "Table",
+   "label": "Variable Mapping",
+   "options": "Whatomate Variable Mapping"
+  },
+  {
+   "fieldname": "section_attachment",
+   "fieldtype": "Section Break",
+   "label": "Attachment",
+   "depends_on": "eval:[\"DOCUMENT\",\"IMAGE\",\"VIDEO\"].includes((doc.header_type||\"\").toUpperCase())",
+   "description": "Used by default on every send of this template, so a bulk send needs no choice per person."
+  },
+  {
+   "fieldname": "document_header",
+   "fieldtype": "Select",
+   "label": "PDF to Send",
+   "options": "\nPDF of the record\nEvent output PDF",
+   "depends_on": "eval:(doc.header_type||\"\").toUpperCase()==\"DOCUMENT\"",
+   "description": "PDF of the record: the print format set for that form in Whatomate Settings. Event output PDF: each registration's own copy, e.g. the E-Pass."
+  },
+  {
+   "fieldname": "event_output",
+   "fieldtype": "Data",
+   "label": "Event Output",
+   "default": "E-Pass",
+   "depends_on": "eval:doc.document_header==\"Event output PDF\"",
+   "mandatory_depends_on": "eval:doc.document_header==\"Event output PDF\""
+  },
+  {
+   "fieldname": "column_break_attachment",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "header_file",
+   "fieldtype": "Attach",
+   "label": "Default File",
+   "depends_on": "eval:[\"DOCUMENT\",\"IMAGE\",\"VIDEO\"].includes((doc.header_type||\"\").toUpperCase())",
+   "description": "The same file goes to everyone, e.g. the event banner. Can still be changed when sending. Used for Excel lists."
+  },
+  {
    "fieldname": "section_variables",
    "fieldtype": "Section Break",
-   "label": "Variable Values",
-   "description": "Set once. They fill the template for every registration. They can be changed when sending."
+   "label": "Variables (advanced)",
+   "description": "Jinja used on any form that has no mapping above. Most templates only need the mapping above.",
+   "collapsible": 1
   },
   {
    "fieldname": "variables",

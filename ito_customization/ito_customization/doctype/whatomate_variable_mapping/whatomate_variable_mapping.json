@@ -1,0 +1,79 @@
+{
+ "actions": [],
+ "creation": "2026-12-08 10:20:58.877391",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "istable": 1,
+ "module": "ITO Customization",
+ "name": "Whatomate Variable Mapping",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "modified": "2026-12-08 10:20:58.877391",
+ "field_order": [
+  "document_type",
+  "variable",
+  "value_type",
+  "field",
+  "field_label",
+  "text"
+ ],
+ "fields": [
+  {
+   "fieldname": "document_type",
+   "fieldtype": "Link",
+   "label": "Form",
+   "options": "DocType",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "variable",
+   "fieldtype": "Data",
+   "label": "Variable",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 1
+  },
+  {
+   "fieldname": "value_type",
+   "fieldtype": "Select",
+   "label": "Fill With",
+   "options": "Field\nFixed Text\nExpression\nPDF Link",
+   "default": "Field",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "field",
+   "fieldtype": "Data",
+   "label": "Field",
+   "depends_on": "eval:[\"Field\",\"PDF Link\"].includes(doc.value_type)",
+   "description": "Field name on the form (e.g. school_name), or the print format for a PDF Link. Use the Map Variables button to pick it from a list."
+  },
+  {
+   "fieldname": "field_label",
+   "fieldtype": "Data",
+   "label": "Field Label",
+   "read_only": 1,
+   "in_list_view": 1,
+   "columns": 3
+  },
+  {
+   "fieldname": "text",
+   "fieldtype": "Small Text",
+   "label": "Text",
+   "depends_on": "eval:doc.value_type!=\"Field\"",
+   "in_list_view": 1,
+   "columns": 2,
+   "description": "Fixed Text: sent as typed. Expression: Jinja, e.g. {{ event.date_long }}."
+  }
+ ],
+ "index_web_pages_for_search": 1,
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

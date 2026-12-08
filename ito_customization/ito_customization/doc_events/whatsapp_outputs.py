@@ -12,9 +12,10 @@ import json
 from collections import defaultdict
 
 import frappe
-from frappe.utils import add_days, add_to_date, cint, format_datetime, now_datetime
+from frappe.utils import add_days, add_to_date, cint, cstr, format_datetime, now_datetime
 
 from ito_customization.ito_customization import whatomate
+from ito_customization.ito_customization.doc_events import whatsapp_mapping
 from ito_customization.ito_customization.doc_events.event_outputs import (
 	DOCTYPE,
 	EVENT_DOCTYPE,
@@ -70,15 +71,16 @@ def block_reason(doc, phone, check_permission=True):
 	return None
 
 
-def render_params(template_doc, ctx, overrides=None):
-	"""{variable: text} for the template. Raises frappe.ValidationError naming the first empty variable."""
+def render_params(template_doc, ctx, overrides=None, preview=False):
+	"""{variable: text} for the template, from the template's mapping for the record's form.
+	A non-empty override (typed in the send dialog) replaces a variable for this send.
+	Raises frappe.ValidationError naming the first empty variable."""
 	overrides = _parse(overrides)
+	mapped = whatsapp_mapping.mapped_values(template_doc, ctx["doc"], ctx, preview=preview)
 	params = {}
 	for row in template_doc.variables:
-		source = overrides.get(row.variable)
-		if source is None:
-			source = row.value
-		text = frappe.render_template(source or "", ctx).strip() if source else ""
+		source = cstr(overrides.get(row.variable) or "").strip()
+		text = frappe.render_template(source, ctx).strip() if source else mapped.get(row.variable, "")
 		if not text:
 			frappe.throw(f"Variable {{{{{row.variable}}}}} is empty", title="Empty variable")
 		params[row.variable] = text
@@ -121,13 +123,42 @@ def _new_log(doc, template_doc, event, phone, status, params=None, error=None, *
 	)  # fmt: skip
 
 
+BATCH_SIZE = 25  # messages per background job; Frappe refuses new jobs once ~500 are waiting
+
+
 def enqueue_send(log_name):
-	frappe.enqueue(
-		"ito_customization.ito_customization.doc_events.whatsapp_outputs.send_one",
-		queue="short",
-		log_name=log_name,
-		enqueue_after_commit=True,
-	)
+	"""Send the log once this transaction commits. Logs queued in one request go out in jobs of BATCH_SIZE,
+	so a send to a thousand people is 40 jobs, not a thousand."""
+	flags = frappe.local.flags
+	if not flags.get("whatsapp_pending"):
+		flags.whatsapp_pending = []
+		frappe.db.after_commit.add(_flush_pending)
+		frappe.db.after_rollback.add(lambda: flags.pop("whatsapp_pending", None))
+	flags.whatsapp_pending.append(log_name)
+
+
+def _flush_pending():
+	names = frappe.local.flags.pop("whatsapp_pending", None) or []
+	for i in range(0, len(names), BATCH_SIZE):
+		frappe.enqueue(
+			"ito_customization.ito_customization.doc_events.whatsapp_outputs.send_batch",
+			queue="short",
+			timeout=1500,
+			log_names=names[i : i + BATCH_SIZE],
+		)
+
+
+def send_batch(log_names):
+	"""Send a batch. One message's unexpected error is kept on its log and the rest still go."""
+	for name in log_names:
+		frappe.db.savepoint("whatsapp_send")
+		try:
+			send_one(name)
+		except Exception as e:
+			frappe.db.rollback(save_point="whatsapp_send")
+			frappe.clear_last_message()
+			frappe.log_error(title=f"WhatsApp send failed for {name}")
+			frappe.db.set_value(LOG, name, {"status": "Failed", "error": f"Could not send: {e}"[:1000]})
 
 
 def header_type(template_doc):
@@ -154,13 +185,20 @@ def file_header(file_url, kind):
 	if not (file.file_name or "").lower().endswith(FILE_KINDS[kind]):
 		frappe.throw(f"This template's header needs {WHAT[kind]}. {file.file_name} is not one.")
 	allowed = file.owner == frappe.session.user or (
-		file.attached_to_doctype in (EVENT_DOCTYPE, DOCTYPE)
+		file.attached_to_doctype in (EVENT_DOCTYPE, DOCTYPE, TEMPLATE)
 		and file.attached_to_name
 		and frappe.has_permission(file.attached_to_doctype, "read", doc=file.attached_to_name)
 	)
 	if not allowed:
 		frappe.throw(f"You cannot send {file.file_name}. Upload the file yourself, or pick one attached to the event.")
 	return {"header_source": "File", "header_file": file.file_url, "header_file_name": file.file_name}
+
+
+def template_pdf_output(template_doc):
+	"""The event output (e.g. "E-Pass") the template sends in its document header by default, or None."""
+	if header_type(template_doc) == "DOCUMENT" and template_doc.get("document_header") == "Event output PDF":
+		return template_doc.get("event_output") or None
+	return None
 
 
 def check_header(template_doc, pdf_output=None, event=None, header_file=None):
@@ -171,6 +209,9 @@ def check_header(template_doc, pdf_output=None, event=None, header_file=None):
 	kind = header_type(template_doc)
 	if kind not in MEDIA:
 		return None
+	# Nothing chosen in the dialog: the template's default attachment.
+	if not pdf_output and not header_file:
+		pdf_output, header_file = template_pdf_output(template_doc), template_doc.get("header_file")
 	if kind == "DOCUMENT" and pdf_output and not header_file:
 		if event:
 			row = find_output(event, pdf_output)
@@ -193,7 +234,8 @@ def queue_message(doc, template_doc, settings, overrides=None, check_permission=
 	kind = header_type(template_doc)
 	if header:
 		header = dict(header)
-	elif kind == "DOCUMENT" and pdf_output:
+	elif kind == "DOCUMENT" and (pdf_output or template_pdf_output(template_doc)):
+		pdf_output = pdf_output or template_pdf_output(template_doc)
 		row = find_output(event, pdf_output)
 		if not row or not row.print_format:
 			return None, f"{pdf_output} is not set up for this registration's event"
@@ -289,6 +331,8 @@ def send_one(log_name):
 
 def _note_on_timeline(log, template_doc):
 	"""A line on the record's timeline, so the team sees what went out without opening the log."""
+	if log.reference_doctype == "File":  # an uploaded contact list: no timeline worth noting on
+		return
 	if not (log.reference_doctype and log.reference_name and frappe.db.exists(log.reference_doctype, log.reference_name)):
 		return
 	what = "sent" if log.status == "Sent" else "failed"
@@ -560,6 +604,7 @@ def get_template_details(template):
 	"""Variables (with their mapped values) and body, for the send dialog."""
 	frappe.has_permission(TEMPLATE, "read", throw=True)
 	t = get_template(template)
+	source = whatsapp_mapping.describe(t, DOCTYPE)
 	return {
 		"name": t.name,
 		"template_name": t.template_name,
@@ -569,7 +614,15 @@ def get_template_details(template):
 		"header_text": t.header_text,
 		"body": t.body,
 		"footer": t.footer,
-		"variables": [{"variable": r.variable, "value": r.value or "", "sample_value": r.sample_value} for r in t.variables],
+		"document_header": t.get("document_header") or "",
+		"event_output": template_pdf_output(t),
+		"header_file": t.get("header_file") or "",
+		"unmapped": whatsapp_mapping.unmapped(t, DOCTYPE),
+		# value: typed in the dialog to replace the mapped value for this send only.
+		"variables": [
+			{"variable": r.variable, "source": source.get(r.variable, ""), "value": "", "sample_value": r.sample_value}
+			for r in t.variables
+		],
 	}
 
 
@@ -585,7 +638,7 @@ def preview(template, docname=None, event=None, overrides=None):
 	doc.check_permission("read")
 
 	try:
-		params = render_params(t, render_context(doc, event_for(doc), output="WhatsApp"), overrides)
+		params = render_params(t, render_context(doc, event_for(doc), output="WhatsApp"), overrides, preview=True)
 		error = None
 	except frappe.ValidationError as e:
 		frappe.clear_last_message()

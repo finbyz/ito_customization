@@ -123,8 +123,9 @@ ito_whatsapp.open_send_dialog = function (opts) {
 				fieldname: "sec_vars",
 				fieldtype: "Section Break",
 				label: __("Variables"),
-				description: __("Filled for each registration. Change a value here to use it for this send only."),
+				description: __("Each registration gets its own values, from the template's mapping. Type in Change only to send the same text to everyone in this send."),
 			},
+			{ fieldname: "unmapped_note", fieldtype: "HTML" },
 			{
 				fieldname: "variables",
 				fieldtype: "Table",
@@ -133,8 +134,9 @@ ito_whatsapp.open_send_dialog = function (opts) {
 				in_place_edit: true,
 				data: [],
 				fields: [
-					{ fieldname: "variable", fieldtype: "Data", label: __("Variable"), read_only: 1, in_list_view: 1, columns: 2 },
-					{ fieldname: "value", fieldtype: "Data", label: __("Value"), in_list_view: 1, columns: 8 },
+					{ fieldname: "variable", fieldtype: "Data", label: __("Variable"), read_only: 1, in_list_view: 1, columns: 1 },
+					{ fieldname: "source", fieldtype: "Data", label: __("Filled From"), read_only: 1, in_list_view: 1, columns: 4 },
+					{ fieldname: "value", fieldtype: "Data", label: __("Change (optional)"), in_list_view: 1, columns: 5 },
 				],
 			},
 			{ fieldname: "refresh_btn", fieldtype: "Button", label: __("Refresh Preview"), click: () => refresh_preview() },
@@ -165,9 +167,16 @@ ito_whatsapp.open_send_dialog = function (opts) {
 				if (!r.message) return;
 				details = r.message;
 				d.fields_dict.category_note.$wrapper.html(ito_whatsapp.category_note(details.category));
+				d.fields_dict.unmapped_note.$wrapper.html(
+					details.unmapped && details.unmapped.length
+						? `<div class="ito-wa-mkt">${__("Nothing fills {0} for registrations yet. Type it in Change, or map it on the template (Map Variables).", [
+								details.unmapped.map((v) => `{{${v}}}`).join(", "),
+							])}</div>`
+						: ""
+				);
 				setup_header();
 				const grid = d.fields_dict.variables;
-				grid.df.data = details.variables.map((v) => ({ variable: v.variable, value: v.value }));
+				grid.df.data = details.variables.map((v) => ({ variable: v.variable, source: v.source || __("Nothing yet"), value: "" }));
 				grid.grid.refresh();
 				refresh_summary();
 				refresh_preview();
@@ -194,7 +203,8 @@ ito_whatsapp.open_send_dialog = function (opts) {
 			callback(r) {
 				const outputs = r.message || [];
 				d.set_df_property("pdf_output", "options", outputs);
-				if (outputs.length) d.set_value("pdf_output", outputs.includes("E-Pass") ? "E-Pass" : outputs[0]);
+				const preferred = [details.event_output, "E-Pass"].find((o) => o && outputs.includes(o));
+				if (outputs.length) d.set_value("pdf_output", preferred || outputs[0]);
 				else $note.html(`<div class="ito-wa-err">${__("This event has no output with a Print Format, so there is no PDF to send.")}</div>`);
 			},
 		});
@@ -218,7 +228,12 @@ ito_whatsapp.open_send_dialog = function (opts) {
 				header_event = m.event;
 				can_attach = m.can_attach;
 				const seen = new Set();
-				header_files = header_files.concat(m.files || []).filter((f) => !seen.has(f.file_url) && seen.add(f.file_url));
+				// The template's own default file is chosen on purpose by whoever looks after the template.
+				const fallback = details.header_file
+					? [{ file_url: details.header_file, file_name: `${details.header_file.split("/").pop()} (${__("template default")})` }]
+					: [];
+				select_url = select_url || details.header_file || null;
+				header_files = header_files.concat(fallback, m.files || []).filter((f) => !seen.has(f.file_url) && seen.add(f.file_url));
 				const options = header_files
 					.filter((f) => EXTS[kind].some((e) => (f.file_name || "").toLowerCase().endsWith(e)))
 					.map((f) => ({ value: f.file_url, label: f.file_name }));
@@ -306,9 +321,10 @@ ito_whatsapp.open_send_dialog = function (opts) {
 	function confirm_send() {
 		const template = d.get_value("template");
 		if (!template) return;
-		const empty = (d.fields_dict.variables.grid.get_data() || []).filter((r) => !(r.value || "").trim());
+		const typed = overrides();
+		const empty = ((details && details.unmapped) || []).filter((v) => !(typed[v] || "").trim());
 		if (empty.length) {
-			frappe.msgprint(__("Fill in a value for {0}.", [empty.map((r) => `{{${r.variable}}}`).join(", ")]));
+			frappe.msgprint(__("Nothing fills {0}. Type it in Change, or map it on the template.", [empty.map((v) => `{{${v}}}`).join(", ")]));
 			return;
 		}
 		const kind = details && details.header_type;
@@ -572,7 +588,9 @@ ito_whatsapp._document_dialog = function (frm, data) {
 			<div class="ito-wa-vars">
 				${tpl.variables
 					.map(
-						(v) => `<label for="ito-wa-v-${esc(v.variable)}">{{${esc(v.variable)}}}</label>
+						(v) => `<label for="ito-wa-v-${esc(v.variable)}">{{${esc(v.variable)}}}${
+							v.source ? `<div class="ito-wa-hint" style="font-weight:normal">${esc(v.source)}</div>` : ""
+						}</label>
 						<input id="ito-wa-v-${esc(v.variable)}" class="form-control" data-var="${esc(v.variable)}"
 							value="${esc(v.value || "")}" placeholder="${esc(v.sample ? __("e.g. {0}", [v.sample]) : "")}">`
 					)
@@ -833,4 +851,371 @@ ito_whatsapp.show_followup_result = function (title, done, skipped) {
 				.map((s) => `<tr><td>${esc(s.name)}</td><td>${esc(s.reason)}</td></tr>`)
 				.join("")}</tbody></table>` : ""}`,
 	});
+};
+
+// ----------------------------------------------------------------------------
+// Bulk: one template to many records, from the list view of any form in Whatomate Settings,
+// or to an uploaded Excel / CSV list. Both show a check table before anything is sent.
+// Server side: whatsapp_documents.bulk_prepare / bulk_send, whatsapp_list_send.prepare_list / send_list
+// ----------------------------------------------------------------------------
+
+// "Send WhatsApp" in the Actions menu of every configured list (registrations have their own).
+(function () {
+	const ListView = frappe.views && frappe.views.ListView;
+	if (!ListView || ListView.prototype._ito_whatsapp) return;
+	ListView.prototype._ito_whatsapp = true;
+	const original = ListView.prototype.get_actions_menu_items;
+	ListView.prototype.get_actions_menu_items = function () {
+		const items = original.apply(this, arguments);
+		if ((frappe.boot.whatsapp_doctypes || []).includes(this.doctype)) {
+			items.push({
+				label: __("Send WhatsApp"),
+				action: () => ito_whatsapp.open_bulk_dialog({ doctype: this.doctype, names: this.get_checked_items(true), listview: this }),
+				standard: false,
+			});
+		}
+		return items;
+	};
+})();
+
+ito_whatsapp.BULK_CSS = `
+.ito-wa-check { max-height: 340px; overflow: auto; border: 1px solid var(--border-color); border-radius: 6px; }
+.ito-wa-check table { margin: 0; font-size: var(--text-sm); }
+.ito-wa-check th { position: sticky; top: 0; background: var(--subtle-fg, #f8f8f8); z-index: 1; white-space: nowrap; }
+.ito-wa-check td.ito-wa-miss { background: var(--orange-50, #fff5eb); }
+.ito-wa-check tr.ito-wa-skip td { color: var(--text-muted); }
+`;
+
+// The check table: one row per person, a column per variable, and why a row is skipped.
+ito_whatsapp.check_table_html = function ({ variables, rows, ready, label_of }) {
+	const esc = frappe.utils.escape_html;
+	const skipped = rows.length - ready;
+	const head = variables.map((v) => `<th>{{${esc(v.variable)}}}${v.source ? `<div class="ito-wa-hint">${esc(v.source)}</div>` : ""}</th>`).join("");
+	const body = rows
+		.map((r) => {
+			const cells = variables
+				.map((v) => {
+					const t = (r.values || {})[v.variable] || "";
+					return `<td class="${t ? "" : "ito-wa-miss"}">${esc(t) || "—"}</td>`;
+				})
+				.join("");
+			return `<tr class="${r.reason ? "ito-wa-skip" : ""}">
+				<td>${r.reason ? "⚠️" : "✅"}</td>
+				<td>${label_of(r)}</td>
+				<td style="white-space:nowrap">${esc(r.display || "")}</td>
+				${cells}
+				<td>${esc(r.reason || "")}</td></tr>`;
+		})
+		.join("");
+	return `<style>${ito_whatsapp.CSS}${ito_whatsapp.BULK_CSS}</style>
+		<div class="ito-wa-sum">
+			<div class="ok"><b>${ready}</b>${__("Will get it")}</div>
+			<div class="warn"><b>${skipped}</b>${__("Skipped")}</div>
+		</div>
+		<div class="ito-wa-check"><table class="table table-bordered table-sm">
+			<thead><tr><th></th><th>${__("Who")}</th><th>${__("Mobile")}</th>${head}<th>${__("Skipped because")}</th></tr></thead>
+			<tbody>${body}</tbody></table></div>`;
+};
+
+// Template picker options, shared by the bulk dialogs.
+ito_whatsapp.template_options = function (templates) {
+	return templates.map((t) => ({
+		value: t.name,
+		label: `${t.display_name || t.template_name} (${t.language})`,
+		description: [t.category, t.header_type && t.header_type !== "TEXT" ? __("{0} header", [t.header_type.toLowerCase()]) : ""].filter(Boolean).join(" · "),
+	}));
+};
+
+ito_whatsapp.load_templates = function (callback) {
+	frappe.db
+		.get_list("Whatomate Template", {
+			filters: { active: 1, status: "APPROVED" },
+			fields: ["name", "template_name", "display_name", "language", "category", "header_type"],
+			order_by: "template_name asc",
+			limit: 0,
+		})
+		.then(callback);
+};
+
+// Run a bulk send and show what happened; large sends report back over realtime.
+ito_whatsapp.run_bulk = function ({ method, args, d, on_done }) {
+	frappe.call({
+		method,
+		args,
+		freeze: true,
+		freeze_message: __("Queuing WhatsApp messages..."),
+		callback(r) {
+			if (r.exc || !r.message) return;
+			d.hide();
+			const m = r.message;
+			if (m.background) {
+				frappe.show_alert({ message: __("Queuing {0} WhatsApp message(s) in the background. You'll see the result here.", [m.expected]), indicator: "blue" }, 8);
+				frappe.realtime.off("whatsapp_bulk_send_done");
+				frappe.realtime.on("whatsapp_bulk_send_done", (res) => {
+					frappe.realtime.off("whatsapp_bulk_send_done");
+					ito_whatsapp.show_result(res);
+					on_done && on_done(res);
+				});
+				return;
+			}
+			ito_whatsapp.show_result(m);
+			on_done && on_done(m);
+		},
+	});
+};
+
+ito_whatsapp.open_bulk_dialog = function ({ doctype, names, listview }) {
+	if (!names || !names.length) return frappe.msgprint(__("Select the records to send to first."));
+	const esc = frappe.utils.escape_html;
+	const PDF = "__pdf__";
+	const UPLOAD = "__upload__";
+	const EXTS = { DOCUMENT: [".pdf"], IMAGE: [".jpg", ".jpeg", ".png"], VIDEO: [".mp4", ".3gp"] };
+	let check = null; // bulk_prepare() result
+	let uploaded = [];
+
+	const d = new frappe.ui.Dialog({
+		title: __("Send WhatsApp to {0} {1}", [names.length, __(doctype)]),
+		size: "extra-large",
+		fields: [
+			{ fieldname: "template", fieldtype: "Autocomplete", label: __("WhatsApp Template"), reqd: 1, onchange: () => load() },
+			{ fieldname: "template_note", fieldtype: "HTML" },
+			{ fieldname: "col1", fieldtype: "Column Break" },
+			{ fieldname: "header_choice", fieldtype: "Select", label: __("Attachment"), hidden: 1, onchange: () => on_header_change() },
+			{
+				fieldname: "skip_sent",
+				fieldtype: "Check",
+				label: __("Skip records that already got this template"),
+				default: 1,
+				onchange: () => load(),
+			},
+			{ fieldname: "sec_same", fieldtype: "Section Break", label: __("Same text for everyone (optional)"), collapsible: 1, hidden: 1 },
+			{ fieldname: "same", fieldtype: "HTML" },
+			{ fieldname: "sec_check", fieldtype: "Section Break", label: __("Check before sending") },
+			{ fieldname: "check", fieldtype: "HTML" },
+		],
+		primary_action_label: __("Send"),
+		primary_action: () => confirm_send(),
+	});
+	d.fields_dict.check.$wrapper.html(`<div class="ito-wa-hint">${__("Pick a template to see what each person gets.")}</div>`);
+	ito_whatsapp.load_templates((templates) => d.set_df_property("template", "options", ito_whatsapp.template_options(templates)));
+	d.show();
+
+	function same_values() {
+		const o = {};
+		d.fields_dict.same.$wrapper.find("input[data-var]").each(function () {
+			if (this.value.trim()) o[$(this).attr("data-var")] = this.value.trim();
+		});
+		return o;
+	}
+
+	const reload = frappe.utils.debounce(() => load(true), 500);
+
+	function load(keep_same) {
+		const template = d.get_value("template");
+		if (!template) return;
+		frappe.call({
+			method: `${ito_whatsapp.DOC_API}.bulk_prepare`,
+			args: { doctype, names, template, overrides: keep_same ? same_values() : {}, skip_sent: d.get_value("skip_sent") ? 1 : 0 },
+			callback(r) {
+				if (!r.message || d.get_value("template") !== template) return;
+				const first = !check || check._template !== template;
+				check = r.message;
+				check._template = template;
+				d.fields_dict.template_note.$wrapper.html(ito_whatsapp.category_note(check.category));
+				if (first) {
+					render_same();
+					setup_header();
+				}
+				render_check();
+			},
+		});
+	}
+
+	function render_same() {
+		const $w = d.fields_dict.same.$wrapper;
+		d.set_df_property("sec_same", "hidden", !check.variables.length);
+		$w.html(`<style>${ito_whatsapp.CSS}${ito_whatsapp.DOC_CSS}</style>
+			<div class="ito-wa-hint" style="margin-bottom:8px">${__("Leave empty to use each record's own value. Anything typed here goes to everyone in this send.")}</div>
+			<div class="ito-wa-vars">${check.variables
+				.map(
+					(v) => `<label>{{${esc(v.variable)}}}<div class="ito-wa-hint" style="font-weight:normal">${esc(v.source || __("Not mapped"))}</div></label>
+						<input class="form-control" data-var="${esc(v.variable)}">`
+				)
+				.join("")}</div>`);
+		$w.find("input").on("input", reload);
+	}
+
+	function render_check() {
+		let note = "";
+		if (check.unmapped.length) {
+			note = `<div class="ito-wa-mkt">${__("Nothing fills {0} on {1}. Map it on the template (Map Variables), or type it above for everyone.", [
+				check.unmapped.map((v) => `{{${esc(v)}}}`).join(", "),
+				esc(__(doctype)),
+			])}</div>`;
+		}
+		d.fields_dict.check.$wrapper.html(
+			note +
+				ito_whatsapp.check_table_html({
+					variables: check.variables,
+					rows: check.rows,
+					ready: check.ready,
+					label_of: (r) => `<a href="/app/${frappe.router.slug(doctype)}/${encodeURIComponent(r.name)}" target="_blank">${esc(r.title || r.name)}</a>`,
+				})
+		);
+		d.set_primary_action(__("Send to {0}", [check.ready]), () => confirm_send());
+	}
+
+	function setup_header() {
+		const kind = check.header_type;
+		const media = !!EXTS[kind];
+		d.set_df_property("header_choice", "hidden", !media);
+		if (!media) return;
+		const options = [{ value: "", label: __("Choose...") }];
+		if (kind === "DOCUMENT" && check.attach_pdf) options.push({ value: PDF, label: __("Each record's own PDF") });
+		if (check.header_file) options.push({ value: check.header_file, label: `${check.header_file.split("/").pop()} (${__("template default")})` });
+		uploaded.forEach((f) => options.push({ value: f.file_url, label: f.file_name }));
+		options.push({ value: UPLOAD, label: __("Upload a file...") });
+		d.set_df_property("header_choice", "options", options);
+		const preferred = kind === "DOCUMENT" && check.document_header === "PDF of the record" && check.attach_pdf ? PDF : check.header_file || "";
+		d.set_value("header_choice", preferred);
+		d.set_df_property(
+			"header_choice",
+			"description",
+			{ DOCUMENT: __("This template starts with a PDF."), IMAGE: __("This template starts with an image. Everyone gets the same one."), VIDEO: __("This template starts with a video. Everyone gets the same one.") }[kind]
+		);
+	}
+
+	function on_header_change() {
+		if (d.get_value("header_choice") !== UPLOAD) return;
+		new frappe.ui.FileUploader({
+			folder: "Home/Attachments",
+			restrictions: { allowed_file_types: EXTS[check.header_type] },
+			on_success(file) {
+				uploaded.unshift({ file_name: file.file_name, file_url: file.file_url });
+				setup_header();
+				d.set_value("header_choice", file.file_url);
+			},
+		});
+	}
+
+	function confirm_send() {
+		if (!check) return frappe.msgprint(__("Pick a template."));
+		if (!check.ready) return frappe.msgprint(__("Nobody in this selection can get this message. See Skipped because."));
+		const choice = d.get_value("header_choice");
+		if (EXTS[check.header_type] && (!choice || choice === UPLOAD)) return frappe.msgprint(__("Choose the attachment to send."));
+		frappe.confirm(__("Send this WhatsApp message to {0} {1}? {2} will be skipped.", [check.ready, __(doctype), check.rows.length - check.ready]), () =>
+			ito_whatsapp.run_bulk({
+				method: `${ito_whatsapp.DOC_API}.bulk_send`,
+				args: {
+					doctype,
+					names,
+					template: d.get_value("template"),
+					overrides: same_values(),
+					header_source: EXTS[check.header_type] ? (choice === PDF ? "Document PDF" : "File") : null,
+					header_file: EXTS[check.header_type] && choice !== PDF ? choice : null,
+					skip_sent: d.get_value("skip_sent") ? 1 : 0,
+				},
+				d,
+				on_done: () => listview && listview.clear_checked_items && listview.clear_checked_items(),
+			})
+		);
+	}
+};
+
+// Send a template to an uploaded Excel / CSV list (people who are not in ERP).
+ito_whatsapp.LIST_API = "ito_customization.ito_customization.doc_events.whatsapp_list_send";
+
+ito_whatsapp.open_list_dialog = function (template) {
+	const esc = frappe.utils.escape_html;
+	let check = null;
+	let file_url = null;
+	const d = new frappe.ui.Dialog({
+		title: __("Send WhatsApp to an Excel List"),
+		size: "extra-large",
+		fields: [
+			{ fieldname: "template", fieldtype: "Autocomplete", label: __("WhatsApp Template"), reqd: 1, default: template, onchange: () => load() },
+			{ fieldname: "template_note", fieldtype: "HTML" },
+			{ fieldname: "col1", fieldtype: "Column Break" },
+			{ fieldname: "steps", fieldtype: "HTML" },
+			{ fieldname: "sec_check", fieldtype: "Section Break", label: __("Check before sending") },
+			{ fieldname: "check", fieldtype: "HTML" },
+		],
+		primary_action_label: __("Send"),
+		primary_action: () => confirm_send(),
+	});
+	ito_whatsapp.load_templates((templates) => {
+		d.set_df_property("template", "options", ito_whatsapp.template_options(templates));
+		if (template) d.set_value("template", template);
+	});
+	d.fields_dict.steps.$wrapper.html(`<style>${ito_whatsapp.CSS}${ito_whatsapp.DOC_CSS}</style>
+		<div class="ito-wa-hint" style="margin-bottom:8px">${__("For people who are not in ERP. For leads, customers or registrations, use Send WhatsApp in their list instead: their details fill in by themselves.")}</div>
+		<div style="display:flex;gap:8px;flex-wrap:wrap">
+			<button class="btn btn-default btn-sm" data-act="sample">1. ${__("Download Sample Sheet")}</button>
+			<button class="btn btn-primary btn-sm" data-act="upload">2. ${__("Upload Filled Sheet")}</button>
+		</div>
+		<div class="ito-wa-hint ito-wa-file" style="margin-top:6px"></div>`);
+	d.fields_dict.steps.$wrapper.find("[data-act=sample]").on("click", () => {
+		const t = d.get_value("template");
+		if (!t) return frappe.msgprint(__("Pick a template first."));
+		window.open(`/api/method/${ito_whatsapp.LIST_API}.download_sample?template=${encodeURIComponent(t)}`);
+	});
+	d.fields_dict.steps.$wrapper.find("[data-act=upload]").on("click", () => {
+		const t = d.get_value("template");
+		if (!t) return frappe.msgprint(__("Pick a template first."));
+		new frappe.ui.FileUploader({
+			doctype: "Whatomate Template",
+			docname: t,
+			folder: "Home/Attachments",
+			make_attachments_public: false,
+			restrictions: { allowed_file_types: [".xlsx", ".csv"] },
+			on_success(file) {
+				file_url = file.file_url;
+				d.fields_dict.steps.$wrapper.find(".ito-wa-file").text(__("Using {0}", [file.file_name]));
+				load();
+			},
+		});
+	});
+	d.fields_dict.check.$wrapper.html(`<div class="ito-wa-hint">${__("Upload the sheet to see what each person gets.")}</div>`);
+	d.show();
+
+	function load() {
+		const template = d.get_value("template");
+		frappe.db.get_value("Whatomate Template", template, "category").then((r) =>
+			d.fields_dict.template_note.$wrapper.html(ito_whatsapp.category_note(r.message && r.message.category))
+		);
+		if (!template || !file_url) return;
+		frappe.call({
+			method: `${ito_whatsapp.LIST_API}.prepare_list`,
+			args: { template, file_url },
+			freeze: true,
+			callback(r) {
+				if (!r.message) return;
+				check = r.message;
+				const note = check.missing_columns.length
+					? `<div class="ito-wa-mkt">${__("The sheet has no column for {0}. Add a column headed with it, e.g. {1}.", [
+							check.missing_columns.map((v) => `{{${esc(v)}}}`).join(", "),
+							`{{${esc(check.missing_columns[0])}}}`,
+						])}</div>`
+					: "";
+				d.fields_dict.check.$wrapper.html(
+					note +
+						ito_whatsapp.check_table_html({
+							variables: check.variables.map((v) => ({ variable: v })),
+							rows: check.rows,
+							ready: check.ready,
+							label_of: (r) => `${__("Row {0}", [r.row])}${r.name ? ` · ${esc(r.name)}` : ""}`,
+						})
+				);
+				d.set_primary_action(__("Send to {0}", [check.ready]), () => confirm_send());
+			},
+		});
+	}
+
+	function confirm_send() {
+		if (!check || !file_url) return frappe.msgprint(__("Upload the filled sheet first."));
+		if (!check.ready) return frappe.msgprint(__("No row of the sheet can be sent. See Skipped because."));
+		frappe.confirm(__("Send this WhatsApp message to {0} people on the list? {1} row(s) will be skipped.", [check.ready, check.rows.length - check.ready]), () =>
+			ito_whatsapp.run_bulk({ method: `${ito_whatsapp.LIST_API}.send_list`, args: { template: d.get_value("template"), file_url }, d })
+		);
+	}
 };

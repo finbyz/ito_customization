@@ -19,9 +19,11 @@ import frappe
 from frappe.utils import cint, formatdate, get_fullname, today
 
 from ito_customization.ito_customization import whatomate
+from ito_customization.ito_customization.doc_events import whatsapp_mapping
 from ito_customization.ito_customization.doc_events.whatsapp_outputs import (
 	LOG,
 	enqueue_send,
+	file_header,
 	get_template,
 	new_log,
 	parse_json,
@@ -299,17 +301,22 @@ def prepare_template(doctype, name, template, recipient_name=None):
 	doc = _load(doctype, name)
 	t = get_template(template)
 	ctx = render_context(doc, recipient_name)
+	values = whatsapp_mapping.mapped_values(t, doc, ctx)
+	source = whatsapp_mapping.describe(t, doctype)
 	return {
 		"name": t.name,
 		"template_name": t.template_name,
 		"language": t.language,
 		"header_type": (t.header_type or "").upper(),
 		"category": (t.category or "").upper(),
+		"document_header": t.get("document_header") or "",
+		"header_file": t.get("header_file") or "",
 		"header_text": t.header_text,
 		"body": t.body,
 		"footer": t.footer,
 		"variables": [
-			{"variable": r.variable, "value": _try_render(r.value, ctx), "sample": r.sample_value or ""}
+			{"variable": r.variable, "value": values.get(r.variable, ""), "source": source.get(r.variable, ""),
+				"sample": r.sample_value or ""}
 			for r in t.variables
 		],
 	}
@@ -421,3 +428,170 @@ def header_file_content(log):
 	file = frappe.get_doc("File", {"file_url": log.header_file})
 	name = log.header_file_name or file.file_name
 	return name, file.get_content(), mimetypes.guess_type(name)[0] or "application/octet-stream"
+
+
+# ----------------------------------------------------------------------------
+# Bulk: one template to many records of a form, from its list view
+# ----------------------------------------------------------------------------
+
+BULK_INLINE = 25  # more than this is queued by a background job
+BULK_MAX = 1000
+SENT_STATUSES = ("Queued", "Sent", "Delivered", "Read")
+
+
+def _names(names):
+	names = parse_json(names) if isinstance(names, str) else names
+	names = list(dict.fromkeys(names or []))
+	if not names:
+		frappe.throw("Select the records to send to.")
+	if len(names) > BULK_MAX:
+		frappe.throw(f"Send to at most {BULK_MAX} records at a time.")
+	return names
+
+
+def bulk_header(row, t, source=None, file_url=None):
+	"""The header for every message of a bulk send, checked once. {"per_record_pdf": 1} means each record
+	gets its own PDF; {} means the template has no media header."""
+	kind = (t.header_type or "").upper()
+	if kind not in MEDIA_HEADERS:
+		return {}
+	if not source and not file_url:  # nothing chosen: the template's default
+		if kind == "DOCUMENT" and t.get("document_header") == "PDF of the record":
+			source = "Document PDF"
+		elif t.get("header_file"):
+			source, file_url = "File", t.header_file
+	if source == "Document PDF":
+		if kind != "DOCUMENT" or not cint(row.attach_pdf):
+			frappe.throw(f"{row.document_type} is not set up to send its PDF. Tick Attach PDF in Whatomate Settings.")
+		return {"per_record_pdf": 1}
+	return file_header(file_url, kind)
+
+
+def _already_sent(doctype, names, template):
+	return set(
+		frappe.get_all(
+			LOG,
+			filters={"reference_doctype": doctype, "reference_name": ["in", names], "template": template,
+				"status": ["in", SENT_STATUSES]},
+			pluck="reference_name",
+		)
+	)  # fmt: skip
+
+
+def _check_row(doc, row, t, settings, overrides, sent_before, preview=False):
+	"""What one record would get: number, values and why it cannot be sent (if so).
+	preview: for the check table, PDF links are shown, not made."""
+	ctx = render_context(doc)
+	values = whatsapp_mapping.mapped_values(t, doc, ctx, preview=preview)
+	for key, text in overrides.items():
+		if str(text or "").strip():
+			values[key] = str(text).strip()  # same for everyone, plain text
+	to = (recipients(doc, row, settings) or [None])[0]
+	missing = [v for v, text in values.items() if not text]
+	reason = None
+	if not to:
+		reason = "No valid mobile number"
+	elif missing:
+		reason = "Nothing fills " + ", ".join("{{" + m + "}}" for m in missing)
+	elif doc.name in sent_before:
+		reason = "Already got this template"
+	return {
+		"name": doc.name,
+		"title": title_of(doc),
+		"phone": to["phone"] if to else None,
+		"display": to["display"] if to else "",
+		"recipient_name": to["name"] if to else title_of(doc),
+		"values": values,
+		"reason": reason,
+	}
+
+
+@frappe.whitelist()
+def bulk_prepare(doctype, names, template, overrides=None, skip_sent=1):
+	"""Check table for the bulk dialog: each record's number and filled values, and who would be skipped."""
+	row = config_for(doctype)
+	names = _names(names)
+	t = get_template(template)
+	settings = whatomate.get_settings()
+	overrides = parse_json(overrides)
+	sent_before = _already_sent(doctype, names, t.name) if cint(skip_sent) else set()
+	rows = []
+	for name in names:
+		if not frappe.db.exists(doctype, name):
+			rows.append({"name": name, "title": name, "reason": "Not found", "values": {}})
+			continue
+		doc = frappe.get_doc(doctype, name)
+		if not doc.has_permission("write"):
+			rows.append({"name": name, "title": title_of(doc), "reason": "Not permitted", "values": {}})
+			continue
+		rows.append(_check_row(doc, row, t, settings, overrides, sent_before, preview=True))
+	return {
+		"variables": [{"variable": v, "source": s} for v, s in whatsapp_mapping.describe(t, doctype).items()],
+		"unmapped": whatsapp_mapping.unmapped(t, doctype),
+		"header_type": (t.header_type or "").upper(),
+		"category": (t.category or "").upper(),
+		"document_header": t.get("document_header") or "",
+		"header_file": t.get("header_file") or "",
+		"attach_pdf": cint(row.attach_pdf),
+		"rows": rows,
+		"ready": sum(1 for r in rows if not r["reason"]),
+	}
+
+
+@frappe.whitelist()
+def bulk_send(doctype, names, template, overrides=None, header_source=None, header_file=None, skip_sent=1):
+	"""Queue the template for each selected record that is ready. Large sends run in the background and
+	report back with the realtime event "whatsapp_bulk_send_done"."""
+	row = config_for(doctype)
+	names = _names(names)
+	t = get_template(template)
+	header = bulk_header(row, t, header_source, header_file)
+	whatomate.get_settings()
+	args = {"doctype": doctype, "names": names, "template": t.name, "overrides": parse_json(overrides),
+		"header": header, "skip_sent": cint(skip_sent)}  # fmt: skip
+	if len(names) <= BULK_INLINE:
+		return {"background": False, **queue_bulk(**args)}
+	frappe.enqueue(
+		"ito_customization.ito_customization.doc_events.whatsapp_documents.queue_bulk",
+		queue="long",
+		timeout=3600,
+		user=frappe.session.user,
+		notify=1,
+		enqueue_after_commit=True,
+		**args,
+	)
+	return {"background": True, "expected": len(names)}
+
+
+def queue_bulk(doctype, names, template, overrides, header, skip_sent=1, user=None, notify=0):
+	row = config_for(doctype)
+	t = get_template(template)
+	settings = whatomate.get_settings()
+	sent_before = _already_sent(doctype, names, t.name) if cint(skip_sent) else set()
+	queued, skipped = [], []
+	for name in names:
+		if not frappe.db.exists(doctype, name):
+			skipped.append({"name": name, "reason": "Not found"})
+			continue
+		doc = frappe.get_doc(doctype, name)
+		if not doc.has_permission("write"):
+			skipped.append({"name": name, "full_name": title_of(doc), "reason": "Not permitted"})
+			continue
+		r = _check_row(doc, row, t, settings, overrides or {}, sent_before)
+		if r["reason"]:
+			skipped.append({"name": name, "full_name": r["title"], "mobile_number": r["display"], "reason": r["reason"]})
+			continue
+		fields = dict(header)
+		if fields.pop("per_record_pdf", None):
+			fields = {
+				"header_source": "Document PDF",
+				"print_format": row.print_format,
+				"header_file_name": f"{frappe.scrub(title_of(doc)).replace('_', '-')[:40] or doc.name}.pdf",
+			}
+		log = new_log(doctype, doc.name, t, r["phone"], "Queued", params=r["values"], recipient_name=r["recipient_name"], **fields)
+		enqueue_send(log.name)
+		queued.append(name)
+	result = {"queued": queued, "skipped": skipped}
+	if cint(notify) and user:
+		frappe.publish_realtime("whatsapp_bulk_send_done", {"doctype": doctype, **result}, user=user, after_commit=True)
+	return result
