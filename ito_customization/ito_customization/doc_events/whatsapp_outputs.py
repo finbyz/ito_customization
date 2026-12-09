@@ -287,7 +287,7 @@ def send_one(log_name):
 		return
 	template_doc = frappe.get_cached_doc(TEMPLATE, log.template)
 	settings = whatomate.get_settings()
-	params = json.loads(log.params or "{}")
+	params, button_params = whatomate.split_button_params(json.loads(log.params or "{}"))
 	payload = {
 		"phone_number": log.phone,
 		"template_name": template_doc.template_name,
@@ -297,6 +297,8 @@ def send_one(log_name):
 		"whatsapp_account": settings.account_name,
 	}
 	# Variables in a text header go separately (Whatomate's header_params).
+	if button_params:
+		payload["button_params"] = button_params  # the end of each dynamic URL button's link
 	header_vars = whatomate.extract_variables(template_doc.header_text)
 	if header_vars:
 		payload["header_params"] = {v: params[v] for v in header_vars if v in params}

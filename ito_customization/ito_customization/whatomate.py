@@ -121,6 +121,41 @@ def extract_variables(*texts):
 	return seen
 
 
+BUTTON_PREFIX = "button_"  # button_1 = the template's first button, sent to Whatomate as index "0"
+
+
+def button_variables(buttons):
+	"""Dynamic URL buttons (url ending in {{1}}) as variables: [{variable, index, text, url, sample}].
+	The variable is filled like any other; its value is the end of that person's link."""
+	if isinstance(buttons, str):
+		try:
+			buttons = json.loads(buttons or "[]")
+		except ValueError:
+			buttons = []
+	out = []
+	for i, b in enumerate(buttons if isinstance(buttons, list) else []):
+		if not isinstance(b, dict) or (b.get("type") or "").upper() != "URL" or "{{" not in (b.get("url") or ""):
+			continue
+		example = b.get("example") or ""
+		if isinstance(example, list):
+			example = example[0] if example else ""
+		prefix = b["url"].split("{{", 1)[0]
+		sample = example[len(prefix):] if isinstance(example, str) and example.startswith(prefix) else _text(example)
+		out.append({"variable": f"{BUTTON_PREFIX}{i + 1}", "index": i, "text": b.get("text") or "", "url": b["url"], "sample": sample})
+	return out
+
+
+def split_button_params(params):
+	"""(template_params, button_params) for a send: button_1 -> {"0": value}."""
+	text, buttons = {}, {}
+	for key, value in (params or {}).items():
+		if key.startswith(BUTTON_PREFIX) and key[len(BUTTON_PREFIX):].isdigit():
+			buttons[str(int(key[len(BUTTON_PREFIX):]) - 1)] = value
+		else:
+			text[key] = value
+	return text, buttons
+
+
 def _unwrap_list(body):
 	"""The list of items in a Whatomate list response, whatever it is wrapped in."""
 	if isinstance(body, list):
@@ -224,6 +259,14 @@ def fetch_templates(settings):
 	return found
 
 
+SAMPLE_MAX = 140  # the Sample field's length; a sample is only a hint, so a longer one is cut
+
+
+def _sample(value):
+	text = _text(value)
+	return text if len(text) <= SAMPLE_MAX else text[: SAMPLE_MAX - 1] + "…"
+
+
 def upsert_template(values):
 	"""Create or update one Whatomate Template. Keeps the mapped value of every variable that still exists."""
 	samples = values.pop("samples", {})
@@ -240,7 +283,9 @@ def upsert_template(values):
 	for var in extract_variables(values.get("header_text"), values.get("body")):
 		position = str(body_vars.index(var) + 1) if var in body_vars else None
 		sample = samples.get(var) or (samples.get(position) if position else "") or ""
-		doc.append("variables", {"variable": var, "sample_value": _text(sample), "value": old_values.get(var, "")})
+		doc.append("variables", {"variable": var, "sample_value": _sample(sample), "value": old_values.get(var, "")})
+	for b in button_variables(values.get("buttons")):
+		doc.append("variables", {"variable": b["variable"], "sample_value": _sample(b["sample"]), "value": old_values.get(b["variable"], "")})
 
 	if created:
 		doc.insert(ignore_permissions=True)

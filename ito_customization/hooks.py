@@ -35,7 +35,7 @@ after_migrate = "ito_customization.ito_customization.student_agent_setup.ensure_
 app_include_css = "/assets/ito_customization/css/web_forms_registration.css"
 # Not a bundle, so the URL has no hash: Cloudflare caches /assets for a year.
 # Bump ?v= whenever whatsapp_send_dialog.js changes, or browsers keep the old copy.
-app_include_js = "/assets/ito_customization/js/whatsapp_send_dialog.js?v=2026120802"
+app_include_js = "/assets/ito_customization/js/whatsapp_send_dialog.js?v=2026120806"
 
 # Adds frappe.boot.whatsapp_doctypes: the doctypes that get a WhatsApp button (Whatomate Settings).
 boot_session = "ito_customization.ito_customization.doc_events.whatsapp_documents.boot_session"

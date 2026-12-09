@@ -9,6 +9,7 @@ from ito_customization.ito_customization.doc_events.epass import (
 	is_approved,
 	is_staff,
 	no_autolink,
+	pdf_download_url,
 	photo_data_uri,
 )
 
@@ -25,6 +26,7 @@ def get_context(context):
 	context.attendance = None
 	context.can_mark = False
 	context.login_url = ""
+	context.pdf_url = ""
 
 	token = (frappe.form_dict.get("t") or "").strip()
 	if not token:
@@ -42,6 +44,7 @@ def get_context(context):
 	set_event(context, event_context(registration))
 	context.valid = True
 	context.token = token
+	context.pdf_url = pdf_download_url(token)
 	context.login_url = f"/login?redirect-to=/epass%3Ft%3D{quote(token)}"
 	context.is_staff = is_staff()
 	if context.is_staff:

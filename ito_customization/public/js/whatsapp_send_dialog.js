@@ -876,7 +876,39 @@ ito_whatsapp.show_followup_result = function (title, done, skipped) {
 		}
 		return items;
 	};
+
+	// A visible button too: the Actions menu only shows once a record is ticked.
+	const head = ListView.prototype.setup_page_head;
+	ListView.prototype.setup_page_head = function () {
+		head.apply(this, arguments);
+		if ((frappe.boot.whatsapp_doctypes || []).includes(this.doctype) && this.page) {
+			this.page.add_inner_button(__("Send WhatsApp"), () => ito_whatsapp.bulk_from_list(this));
+		}
+	};
 })();
+
+// Ticked records, or (with none ticked) every record matching the list's filters.
+ito_whatsapp.bulk_from_list = function (listview) {
+	const doctype = listview.doctype;
+	const ticked = listview.get_checked_items(true);
+	if (ticked.length) return ito_whatsapp.open_bulk_dialog({ doctype, names: ticked, listview });
+	const filters = listview.get_filters_for_args();
+	frappe.db.count(doctype, { filters }).then((count) => {
+		if (!count) return frappe.msgprint(__("No {0} match the current filters.", [__(doctype)]));
+		if (count > 1000) {
+			return frappe.msgprint(
+				__("{0} {1} match the current filters. Narrow the filters to 1000 or fewer, or tick the records to send to.", [count, __(doctype)])
+			);
+		}
+		frappe.confirm(
+			__("No records are ticked. Send to all {0} {1} that match the current filters? You will see each person's message before anything is sent.", [count, __(doctype)]),
+			() =>
+				frappe.db.get_list(doctype, { filters, fields: ["name"], limit: 1000 }).then((rows) =>
+					ito_whatsapp.open_bulk_dialog({ doctype, names: rows.map((r) => r.name), listview })
+				)
+		);
+	});
+};
 
 ito_whatsapp.BULK_CSS = `
 .ito-wa-check { max-height: 340px; overflow: auto; border: 1px solid var(--border-color); border-radius: 6px; }
@@ -1216,6 +1248,217 @@ ito_whatsapp.open_list_dialog = function (template) {
 		if (!check.ready) return frappe.msgprint(__("No row of the sheet can be sent. See Skipped because."));
 		frappe.confirm(__("Send this WhatsApp message to {0} people on the list? {1} row(s) will be skipped.", [check.ready, check.rows.length - check.ready]), () =>
 			ito_whatsapp.run_bulk({ method: `${ito_whatsapp.LIST_API}.send_list`, args: { template: d.get_value("template"), file_url }, d })
+		);
+	}
+};
+
+// ----------------------------------------------------------------------------
+// New template (or a copy of one) with buttons, submitted to Meta through Whatomate.
+// Server side: ito_customization/doc_events/whatsapp_template_builder.py
+// ----------------------------------------------------------------------------
+
+ito_whatsapp.BUILDER_API = "ito_customization.ito_customization.doc_events.whatsapp_template_builder";
+
+ito_whatsapp.open_template_builder = function (copy_of) {
+	frappe.call({
+		method: `${ito_whatsapp.BUILDER_API}.get_builder_defaults`,
+		args: { template: copy_of || null },
+		callback(r) {
+			if (r.message) ito_whatsapp._template_builder(r.message, copy_of);
+		},
+	});
+};
+
+ito_whatsapp._template_builder = function (defaults, copy_of) {
+	const esc = frappe.utils.escape_html;
+	const t = defaults.template || {};
+	const HEADERS = { None: "NONE", Text: "TEXT", "Document (PDF)": "DOCUMENT", Image: "IMAGE" };
+	const header_label = Object.keys(HEADERS).find((k) => HEADERS[k] === (t.header_type || "NONE")) || "None";
+
+	const d = new frappe.ui.Dialog({
+		title: copy_of ? __("Copy as New Template") : __("New WhatsApp Template"),
+		size: "extra-large",
+		fields: [
+			{
+				fieldtype: "HTML",
+				options: `<div class="ito-wa-hint" style="margin-bottom:8px">${__(
+					"The template is created in Whatomate and sent to Meta for approval (usually minutes, at most a day). It appears in ERP once approved. An approved template cannot be changed in place, so a change is made as a new template."
+				)}</div>`,
+			},
+			{ fieldname: "name", fieldtype: "Data", label: __("Template Name"), reqd: 1, default: t.name || "", description: __("Lowercase letters, digits and _ only, e.g. bengaluru_event_epass.") },
+			{ fieldname: "language", fieldtype: "Data", label: __("Language"), default: t.language || "en" },
+			{ fieldname: "c1", fieldtype: "Column Break" },
+			{
+				fieldname: "category",
+				fieldtype: "Select",
+				label: __("Category"),
+				options: defaults.categories,
+				default: t.category || "UTILITY",
+				description: __("UTILITY for confirmations, passes and reminders: delivered reliably. MARKETING is limited by Meta."),
+				onchange: () => preview(),
+			},
+			{ fieldname: "header_type", fieldtype: "Select", label: __("Header"), options: Object.keys(HEADERS), default: header_label, onchange: () => preview() },
+			{ fieldname: "header_text", fieldtype: "Data", label: __("Header Text"), default: t.header_text || "", depends_on: 'eval:doc.header_type=="Text"', onchange: () => refresh_samples() },
+			{
+				fieldname: "header_sample",
+				fieldtype: "Attach",
+				label: __("Sample File for Meta"),
+				depends_on: 'eval:["Document (PDF)","Image"].includes(doc.header_type)',
+				description: __("Meta looks at this when approving. Each send attaches the real file."),
+			},
+			{ fieldname: "s_body", fieldtype: "Section Break", label: __("Message") },
+			{
+				fieldname: "body",
+				fieldtype: "Text",
+				label: __("Message Text"),
+				reqd: 1,
+				default: t.body || "",
+				description: __("Use {{1}}, {{2}}, ... where each person's details go. *bold*, _italic_ work as in WhatsApp."),
+				onchange: () => refresh_samples(),
+			},
+			{ fieldname: "footer", fieldtype: "Data", label: __("Footer (optional)"), default: t.footer || "", onchange: () => preview() },
+			{ fieldname: "c2", fieldtype: "Column Break" },
+			{
+				fieldname: "samples",
+				fieldtype: "Table",
+				label: __("Examples for Meta"),
+				cannot_add_rows: true,
+				cannot_delete_rows: true,
+				in_place_edit: true,
+				data: t.samples || [],
+				fields: [
+					{ fieldname: "variable", fieldtype: "Data", label: __("Variable"), read_only: 1, in_list_view: 1, columns: 3 },
+					{ fieldname: "sample", fieldtype: "Data", label: __("Example"), in_list_view: 1, columns: 7 },
+				],
+			},
+			{ fieldname: "s_btn", fieldtype: "Section Break", label: __("Buttons") },
+			{
+				fieldname: "buttons",
+				fieldtype: "Table",
+				in_place_edit: true,
+				data: t.buttons || [],
+				fields: [
+					{
+						fieldname: "type",
+						fieldtype: "Select",
+						label: __("Type"),
+						options: ["Download E-Pass", "Link", "Quick Reply", "Call"],
+						default: "Download E-Pass",
+						in_list_view: 1,
+						columns: 2,
+					},
+					{ fieldname: "text", fieldtype: "Data", label: __("Button Text"), in_list_view: 1, columns: 2 },
+					{ fieldname: "url", fieldtype: "Data", label: __("Link"), in_list_view: 1, columns: 3 },
+					{ fieldname: "sample", fieldtype: "Data", label: __("Example of {{1}}"), in_list_view: 1, columns: 1 },
+					{ fieldname: "phone_number", fieldtype: "Data", label: __("Phone"), in_list_view: 1, columns: 2 },
+				],
+			},
+			{
+				fieldtype: "HTML",
+				options: `<div class="ito-wa-hint">${__(
+					"Download E-Pass: each person's button opens their own E-Pass PDF ({0}). Link: a fixed link, or one ending in {1} that changes per person. Quick Reply: a reply button. Call: calls the number.",
+					[esc(defaults.epass_url), "{{1}}"]
+				)}</div>`,
+			},
+			{ fieldname: "s_prev", fieldtype: "Section Break", label: __("Preview") },
+			{ fieldname: "preview", fieldtype: "HTML" },
+			{ fieldname: "submit", fieldtype: "Check", label: __("Send to Meta for approval now"), default: 1 },
+		],
+		primary_action_label: __("Create Template"),
+		primary_action: () => create(),
+	});
+	d.show();
+	refresh_samples();
+	d.fields_dict.buttons.grid.wrapper.on("change", "select, input", () => setTimeout(preview, 50));
+
+	function variables() {
+		const text = `${d.get_value("header_type") === "Text" ? d.get_value("header_text") || "" : ""}\n${d.get_value("body") || ""}`;
+		const seen = [];
+		(text.match(/{{\s*([A-Za-z0-9_]+)\s*}}/g) || []).forEach((m) => {
+			const v = m.replace(/[{}\s]/g, "");
+			if (!seen.includes(v)) seen.push(v);
+		});
+		return seen;
+	}
+
+	// Examples typed so far (seeded from the copied template), kept when the text changes.
+	const examples = {};
+	(t.samples || []).forEach((r) => (examples[r.variable] = r.sample));
+
+	function refresh_samples() {
+		const grid = d.fields_dict.samples;
+		(grid.grid.get_data() || []).forEach((r) => {
+			if (r.sample) examples[r.variable] = r.sample;
+		});
+		grid.df.data = variables().map((v) => ({ variable: v, sample: examples[v] || "" }));
+		grid.grid.refresh();
+		preview();
+	}
+
+	function buttons() {
+		return (d.fields_dict.buttons.grid.get_data() || []).map((b) => {
+			const row = { type: b.type || "Quick Reply", text: b.text || "", url: b.url || "", sample: b.sample || "", phone_number: b.phone_number || "" };
+			if (row.type === "Download E-Pass" && !row.text) row.text = __("Download E-Pass");
+			return row;
+		});
+	}
+
+	function preview() {
+		const header = d.get_value("header_type");
+		const head =
+			header === "Text" ? d.get_value("header_text") : header === "Document (PDF)" ? `📄 ${__("PDF")}` : header === "Image" ? `🖼️ ${__("Image")}` : "";
+		const btns = buttons()
+			.map((b) => {
+				const icon = { "Download E-Pass": "🔗", Link: "🔗", Call: "📞" }[b.type] || "↩️";
+				return `<div style="background:#fff;border-radius:6px;margin-top:4px;padding:6px;text-align:center;color:#1a73e8">${icon} ${esc(b.text || __("(button text)"))}</div>`;
+			})
+			.join("");
+		d.fields_dict.preview.$wrapper.html(
+			`${ito_whatsapp.category_note(d.get_value("category"))}
+			<div style="max-width:520px">${ito_whatsapp.bubble_html({ header: head, body: d.get_value("body"), footer: d.get_value("footer") }, true)}${btns}</div>`
+		);
+	}
+
+	function create() {
+		const values = d.get_values();
+		if (!values) return;
+		const data = {
+			name: values.name,
+			language: values.language,
+			category: values.category,
+			header_type: HEADERS[values.header_type],
+			header_text: values.header_text,
+			header_sample: values.header_sample,
+			body: values.body,
+			footer: values.footer,
+			samples: d.fields_dict.samples.grid.get_data(),
+			buttons: buttons(),
+		};
+		frappe.confirm(
+			values.submit
+				? __("Create {0} in Whatomate and send it to Meta for approval?", [`<b>${esc(values.name)}</b>`])
+				: __("Create {0} in Whatomate as a draft (not sent to Meta)?", [`<b>${esc(values.name)}</b>`]),
+			() =>
+				frappe.call({
+					method: `${ito_whatsapp.BUILDER_API}.create_template`,
+					args: { data, submit: values.submit ? 1 : 0 },
+					freeze: true,
+					freeze_message: __("Creating template..."),
+					callback(r) {
+						if (r.exc || !r.message) return;
+						d.hide();
+						const m = r.message;
+						frappe.msgprint({
+							title: m.error ? __("Template saved as a draft") : __("Template created"),
+							indicator: m.error ? "orange" : "green",
+							message: m.error
+								? esc(m.error)
+								: m.submitted
+									? __("{0} was sent to Meta (status {1}). It shows here after approval, usually within minutes. Use Sync Templates in Whatomate Settings to fetch it sooner, then Map Variables.", [`<b>${esc(m.name)}</b>`, esc(m.status)])
+									: __("{0} is saved in Whatomate as a draft. Submit it from Whatomate when ready.", [`<b>${esc(m.name)}</b>`]),
+						});
+					},
+				})
 		);
 	}
 };

@@ -3,6 +3,7 @@ import io
 import re
 
 import frappe
+from frappe.rate_limiter import rate_limit
 from frappe.utils import get_url
 
 from ito_customization.ito_customization.doc_events.event_outputs import is_approved, queue_outputs_for_trigger
@@ -115,6 +116,50 @@ def qr_image(t=None):
 	frappe.response["filecontent"] = qr_png_bytes(epass_url(token))
 	frappe.response["type"] = "download"
 	frappe.response["display_content_as"] = "inline"
+
+
+EPASS_OUTPUT = "E-Pass"
+
+
+def pdf_download_url(token):
+	"""Opens the registration's E-Pass PDF. A WhatsApp "Download E-Pass" button ends with the token:
+	https://<site>/api/method/ito_customization.ito_customization.doc_events.epass.download_pdf?t={{1}}"""
+	return f"{get_url()}/api/method/ito_customization.ito_customization.doc_events.epass.download_pdf?t={token}"
+
+
+@frappe.whitelist(allow_guest=True, methods=["GET"])
+@rate_limit(limit=60, seconds=60)
+def download_pdf(t=None):
+	"""The E-Pass PDF of an approved registration, for whoever has its unguessable token (the same token as
+	the E-Pass page). Serves the saved PDF; makes one on the fly, without saving, if there is none yet."""
+	from ito_customization.ito_customization.doc_events.event_outputs import (
+		_make_pdf,
+		event_for,
+		find_output,
+		pdf_field,
+		pdf_file_name,
+	)
+
+	name = name_by_token(t)
+	doc = frappe.get_doc(DOCTYPE, name) if name else None
+	if not doc or not is_approved(doc):
+		frappe.throw("This E-Pass is invalid or could not be found.", frappe.DoesNotExistError)
+
+	content, file_name = None, f"{pdf_file_name(doc, EPASS_OUTPUT)}.pdf"
+	saved = doc.get(pdf_field(EPASS_OUTPUT))
+	if saved and frappe.db.exists("File", {"file_url": saved}):
+		content = frappe.get_doc("File", {"file_url": saved}).get_content()
+	else:
+		row = find_output(event_for(doc), EPASS_OUTPUT)
+		pdf = _make_pdf(doc, row) if row else None
+		if pdf:
+			content, file_name = pdf["fcontent"], pdf["fname"]
+	if not content:
+		frappe.throw("The E-Pass PDF is not ready yet. Please try again in a few minutes.", frappe.DoesNotExistError)
+
+	frappe.response["filename"] = file_name
+	frappe.response["filecontent"] = content
+	frappe.response["type"] = "pdf"
 
 
 def backfill_tokens_and_queue(send_emails=False):

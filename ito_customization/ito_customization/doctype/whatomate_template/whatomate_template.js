@@ -16,6 +16,9 @@ frappe.ui.form.on("Whatomate Template", {
 		if (frm.doc.active) {
 			frm.add_custom_button(__("Send to an Excel List"), () => ito_whatsapp.open_list_dialog(frm.doc.name), __("More"));
 		}
+		if (frappe.user.has_role(["System Manager", "ITO Event Manager"])) {
+			frm.add_custom_button(__("Copy as New Template (add buttons)"), () => ito_whatsapp.open_template_builder(frm.doc.name), __("More"));
+		}
 	},
 });
 
@@ -142,7 +145,13 @@ function mapping_dialog(frm, data) {
 					const is_text = sel === TEXT || sel === EXPR;
 					return `<tr data-var="${esc(v.variable)}">
 						<td><b>{{${esc(v.variable)}}}</b>${v.suggested ? `<div><span class="indicator-pill blue">${__("Suggested")}</span></div>` : ""}</td>
-						<td class="ito-map-ctx">${v.context ? `…${esc(v.context)} <b>{{${esc(v.variable)}}}</b>` : ""}${v.sample ? `<div>${__("e.g. {0}", [esc(v.sample)])}</div>` : ""}</td>
+						<td class="ito-map-ctx">${
+							v.button
+								? `${__("Button")} <b>${esc(v.button.text)}</b><div>${esc(v.button.url)}</div><div>${__("Fill with the part that replaces {{1}} at the end of the link.")}</div>`
+								: v.context
+									? `…${esc(v.context)} <b>{{${esc(v.variable)}}}</b>`
+									: ""
+						}${v.sample ? `<div>${__("e.g. {0}", [esc(v.sample)])}</div>` : ""}</td>
 						<td><select class="form-control input-xs">
 							<option value="">${__("— Not mapped —")}</option>
 							${field_opts(sel)}

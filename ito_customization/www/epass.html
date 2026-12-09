@@ -89,6 +89,7 @@
 				<div class="ep-row"><span>Date</span><b>{{ event_when }}</b></div>
 				<div class="ep-row ep-venue"><span>Venue</span><b>{{ venue_name }}<br><span class="ep-addr">{{ venue_address }}</span>{% if not is_staff and venue_map_url %}<br><a class="ep-map" href="{{ venue_map_url }}" target="_blank" rel="noopener">Open in Google Maps</a>{% endif %}</b></div>
 				<!-- <div class="ep-row"><span>Pass No.</span><b>{{ d.name }}</b></div> -->
+				{% if not is_staff and pdf_url %}<div class="ep-row"><span>E-Pass</span><b><a class="ep-map" href="{{ pdf_url }}" target="_blank" rel="noopener">Download E-Pass (PDF)</a></b></div>{% endif %}
 			</div>
 		</div>
 		{% if is_staff %}

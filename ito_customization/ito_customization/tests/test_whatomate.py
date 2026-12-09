@@ -700,3 +700,121 @@ class TestMappingAndBulk(WhatomateTestBase):
 		finally:
 			frappe.form_dict.pop("key", None)
 			frappe.set_user("Administrator")
+
+
+class TestButtons(WhatomateTestBase):
+	"""Dynamic URL buttons ("Download E-Pass"), the E-Pass PDF link, and creating templates from ERP."""
+
+	BUTTONS = [
+		{"type": "QUICK_REPLY", "text": "Thanks"},
+		{"type": "URL", "text": "Download E-Pass", "url": "https://ito.example.test/epass_pdf?t={{1}}",
+			"example": ["https://ito.example.test/epass_pdf?t=abc123"]},
+	]
+
+	def _template(self):
+		values = whatomate._parse_template(template_json(f"wa_btn_{frappe.generate_hash(length=6)}", "Dear {{1}}, your pass is ready.",
+			buttons=self.BUTTONS, sample_values=[{"component": "body", "index": 1, "value": "Asha"}]))
+		name, _ = whatomate.upsert_template(values)
+		return frappe.get_doc("Whatomate Template", name)
+
+	def test_long_samples_are_cut(self):
+		long_example = "https://other.example.test/" + "x" * 300
+		values = whatomate._parse_template(template_json(f"wa_long_{frappe.generate_hash(length=6)}", "Hi {{1}}",
+			buttons=[{"type": "URL", "text": "Open", "url": "https://ito.example.test/go/{{1}}", "example": [long_example]}],
+			sample_values=[{"component": "body", "index": 1, "value": "y" * 500}]))
+		name, _ = whatomate.upsert_template(values)
+		samples = [v.sample_value for v in frappe.get_doc("Whatomate Template", name).variables]
+		self.assertEqual([len(x) for x in samples], [140, 140])
+
+	def test_button_becomes_a_variable_and_is_sent(self):
+		t = self._template()
+		self.assertEqual([(v.variable, v.sample_value) for v in t.variables], [("1", "Asha"), ("button_2", "abc123")])
+		self.assertEqual(whatomate.split_button_params({"1": "A", "button_2": "tok"}), ({"1": "A"}, {"1": "tok"}))
+
+		contact = frappe.get_doc({"doctype": "Contact", "first_name": "Btn"}).insert(ignore_permissions=True)
+		log = whatsapp_outputs.new_log("Contact", contact.name, t, "919876543210", "Queued", params={"1": "Asha", "button_2": "tok"})
+		with patch(REQUEST, return_value=response({"data": {"id": "m1", "contact_id": "c1"}})) as req:
+			whatsapp_outputs.send_one(log.name)
+		payload = req.call_args.kwargs["json"]
+		self.assertEqual((payload["template_params"], payload["button_params"]), ({"1": "Asha"}, {"1": "tok"}))
+
+	def test_epass_button_mapping_for_registrations(self):
+		from ito_customization.ito_customization.doc_events import whatsapp_mapping as wm
+
+		t = self._template()
+		got = {v["variable"]: v for v in wm.get_mapping_editor(t.name, "Web Forms Registration")["variables"]}
+		self.assertEqual((got["button_2"]["value_type"], got["button_2"]["text"]), ("Expression", wm.EPASS_CODE))
+		self.assertEqual(got["button_2"]["button"]["text"], "Download E-Pass")
+
+		wm.save_mappings(t.name, "Web Forms Registration", [
+			{"variable": "1", "value_type": "Field", "field": "full_name"},
+			{"variable": "button_2", "value_type": "Expression", "text": wm.EPASS_CODE},
+		])
+		event = frappe.get_doc({"doctype": "ITO Event", "event_name": f"WA Btn {frappe.generate_hash(length=6)}",
+			"status": "Draft", "venue_name": "Hall", "event_date": "2026-12-20"}).insert(ignore_permissions=True)
+		reg = frappe.get_doc({"doctype": "Web Forms Registration", "event": event.name, "full_name": "Ravi Kumar",
+			"mobile_number": "9876501288", "status": "Approve"}).insert(ignore_permissions=True)
+		res = whatsapp_outputs.bulk_send([reg.name], t.name)
+		self.assertEqual(res["queued"], [reg.name])
+		params = json.loads(frappe.get_all(LOG, filters={"reference_name": reg.name}, pluck="params")[0])
+		token = frappe.db.get_value("Web Forms Registration", reg.name, "epass_token")
+		self.assertTrue(token)
+		self.assertEqual(params, {"1": "Ravi Kumar", "button_2": token})
+
+	def test_epass_pdf_download(self):
+		from ito_customization.ito_customization.doc_events import epass
+
+		event = frappe.get_doc({"doctype": "ITO Event", "event_name": f"WA Pdf {frappe.generate_hash(length=6)}",
+			"status": "Draft", "venue_name": "Hall", "event_date": "2026-12-20"}).insert(ignore_permissions=True)
+		reg = frappe.get_doc({"doctype": "Web Forms Registration", "event": event.name, "full_name": "Ravi Kumar",
+			"mobile_number": "9876501277", "status": "Approve", "epass_token": "tok_pdf_test_123"}).insert(ignore_permissions=True)
+		reg.db_set("e_pass_pdf", None)
+		fake = {"fname": "E-Pass-Ravi.pdf", "fcontent": tiny_pdf()}
+		frappe.set_user("Guest")
+		try:
+			with patch("ito_customization.ito_customization.doc_events.event_outputs._make_pdf", return_value=fake), \
+				patch("ito_customization.ito_customization.doc_events.event_outputs.find_output", return_value=frappe._dict(print_format="X")):
+				epass.download_pdf(t="tok_pdf_test_123")
+			self.assertEqual((frappe.response["type"], frappe.response["filename"]), ("pdf", "E-Pass-Ravi.pdf"))
+			with self.assertRaises(frappe.DoesNotExistError):
+				epass.download_pdf(t="wrong")
+		finally:
+			frappe.set_user("Administrator")
+		self.assertIn("download_pdf?t=tok", epass.pdf_download_url("tok"))
+
+	def test_create_template_with_buttons(self):
+		from ito_customization.ito_customization.doc_events import whatsapp_template_builder as tb
+
+		data = {"name": "Bengaluru Event-Pass", "category": "UTILITY", "header_type": "NONE",
+			"body": "Dear {{1}}, your pass for {{2}} is ready.", "footer": "Team ITO",
+			"samples": [{"variable": "1", "sample": "Asha"}, {"variable": "2", "sample": "ITO Felicitation"}],
+			"buttons": [{"type": "Download E-Pass", "text": "Download E-Pass"}, {"type": "Call", "text": "Call us", "phone_number": "9987621382"}]}
+		calls = []
+
+		def fake(method, url, **kwargs):
+			calls.append((method, url, kwargs.get("json")))
+			if url.endswith("/api/templates"):
+				return response({"data": {"id": "tpl-1", "status": "DRAFT"}})
+			return response({"status": "success", "data": {"status": "PENDING"}})
+
+		with patch(REQUEST, side_effect=fake):
+			res = tb.create_template(data)
+		self.assertEqual(res, {"name": "bengaluru_event_pass", "id": "tpl-1", "submitted": True, "status": "PENDING"})
+		payload = calls[0][2]
+		self.assertEqual(payload["sample_values"], [{"component": "body", "index": 1, "value": "Asha"},
+			{"component": "body", "index": 2, "value": "ITO Felicitation"}])
+		epass_btn, call_btn = payload["buttons"]
+		self.assertTrue(epass_btn["url"].startswith("https://") and epass_btn["url"].endswith("download_pdf?t={{1}}"))
+		self.assertTrue(epass_btn["example"].endswith(tb.SAMPLE_TOKEN))
+		self.assertEqual(call_btn, {"type": "PHONE_NUMBER", "text": "Call us", "phone_number": "+919987621382"})
+		self.assertTrue(calls[1][1].endswith("/api/templates/tpl-1/publish"))
+
+		for bad in (
+			{**data, "samples": []},  # Meta needs examples
+			{**data, "buttons": [{"type": "Link", "text": "Go", "url": "https://x.test/{{1}}/page"}]},  # {{1}} not at the end
+			{**data, "buttons": [{"type": "Link", "text": "Go", "url": "https://x.test/{{1}}"}]},  # no example
+			{**data, "buttons": [{"type": "Quick Reply", "text": "x" * 26}]},
+		):
+			with self.assertRaises(frappe.ValidationError):
+				tb.build_payload(bad, whatomate.get_settings())
+			frappe.clear_last_message()

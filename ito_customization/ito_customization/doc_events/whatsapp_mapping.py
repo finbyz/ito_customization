@@ -44,7 +44,9 @@ EVENT_VALUES = {
 	"{{ event.venue_address }}": "Venue address",
 	"{{ event.venue_map_url }}": "Google Maps link of the venue",
 	"{{ page_url }}": "Link to the online E-Pass",
+	"{{ doc.epass_token }}": "E-Pass code (the end of a Download E-Pass button link)",
 }
+EPASS_CODE = "{{ doc.epass_token }}"
 PDF_LINK = "PDF Link"
 PDF_LINK_DAYS = 90  # how long a sent PDF link keeps working
 PDF_PREFIX = "pdf:"
@@ -226,12 +228,22 @@ def _words_before(template_doc, variable):
 	return []
 
 
+def buttons_by_variable(template_doc):
+	return {b["variable"]: b for b in whatomate.button_variables(template_doc.buttons)}
+
+
 def suggest(template_doc, doctype):
 	"""{variable: {value_type, field or text}} for variables with a likely match."""
 	meta = frappe.get_meta(doctype)
 	fields = [df for df in meta.fields if df.fieldtype in VALUE_TYPES and df.fieldname]
+	buttons = buttons_by_variable(template_doc)
 	out = {}
 	for v in template_doc.variables:
+		if v.variable in buttons:
+			b = buttons[v.variable]
+			if doctype == REGISTRATION and "epass" in (b["url"] + b["text"]).lower().replace("-", "").replace(" ", ""):
+				out[v.variable] = {"value_type": "Expression", "text": EPASS_CODE}
+			continue
 		words = _words_before(template_doc, v.variable)
 		guess = None
 		named = v.variable if not v.variable.isdigit() else ""
@@ -280,8 +292,10 @@ def get_mapping_editor(template, doctype=None):
 	doctype = doctype or forms[0]
 	saved = rows_for(t, doctype)
 	suggestions = suggest(t, doctype)
+	buttons = buttons_by_variable(t)
 	variables = []
 	for v in t.variables:
+		b = buttons.get(v.variable)
 		m = saved.get(v.variable)
 		current = (
 			{"value_type": m.value_type, "field": (PDF_PREFIX + (m.field or "Standard")) if m.value_type == PDF_LINK else m.field,
@@ -290,7 +304,9 @@ def get_mapping_editor(template, doctype=None):
 			else {**suggestions.get(v.variable, {}), "suggested": int(v.variable in suggestions)}
 		)
 		variables.append({
-			"variable": v.variable, "sample": v.sample_value or "", "context": " ".join(_words_before(t, v.variable)),
+			"variable": v.variable, "sample": v.sample_value or "",
+			"context": " ".join(_words_before(t, v.variable)),
+			"button": {"text": b["text"], "url": b["url"]} if b else None,
 			"jinja": v.value or "", **current,
 		})  # fmt: skip
 	return {"forms": forms, "doctype": doctype, "fields": field_options(doctype), "variables": variables}
