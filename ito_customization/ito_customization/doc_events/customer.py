@@ -69,7 +69,7 @@ STATE_NAME_TO_CODE = {
     "Arunachal Pradesh": "AR",
     "Assam": "AS",
     "Bihar": "BR",
-    "Chhattisgarh": "CT",
+    "Chhattisgarh": "CG",
     "Goa": "GA",
     "Gujarat": "GJ",
     "Haryana": "HR",
