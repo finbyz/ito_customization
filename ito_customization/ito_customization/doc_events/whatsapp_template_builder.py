@@ -26,6 +26,7 @@ CATEGORIES = ("UTILITY", "MARKETING")
 HEADERS = ("NONE", "TEXT", "DOCUMENT", "IMAGE")
 MAX_BUTTONS = 10
 SAMPLE_TOKEN = "a1b2c3d4e5f6a7b8c9d0e1f2"
+EPASS_METHOD = "doc_events.epass.download_pdf"
 MEDIA_TYPES = {"DOCUMENT": (".pdf",), "IMAGE": (".jpg", ".jpeg", ".png")}
 
 
@@ -49,6 +50,10 @@ def get_builder_defaults(template=None):
 			if not isinstance(b, dict):
 				continue
 			kind = (b.get("type") or "").upper()
+			if kind == "URL" and EPASS_METHOD in (b.get("url") or ""):
+				# An E-Pass button copied from another site (e.g. dev) must point to this site's link instead.
+				buttons.append({"type": "Download E-Pass", "text": b.get("text") or "Download E-Pass", "url": "", "phone_number": ""})
+				continue
 			buttons.append({
 				"type": {"URL": "Link", "PHONE_NUMBER": "Call"}.get(kind, "Quick Reply"),
 				"text": b.get("text") or "", "url": b.get("url") or "", "phone_number": b.get("phone_number") or "",

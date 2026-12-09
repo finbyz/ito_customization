@@ -782,6 +782,19 @@ class TestButtons(WhatomateTestBase):
 			frappe.set_user("Administrator")
 		self.assertIn("download_pdf?t=tok", epass.pdf_download_url("tok"))
 
+	def test_copy_points_epass_button_to_this_site(self):
+		from ito_customization.ito_customization.doc_events import whatsapp_template_builder as tb
+
+		dev_url = "https://dev.example.test/api/method/ito_customization.ito_customization.doc_events.epass.download_pdf?t={{1}}"
+		values = whatomate._parse_template(template_json(f"wa_copy_{frappe.generate_hash(length=6)}", "Dear {{1}}",
+			buttons=[{"type": "URL", "text": "Download E-Pass", "url": dev_url, "example": [dev_url.replace("{{1}}", "abc")]},
+				{"type": "URL", "text": "Website", "url": "https://indiantalent.org"}],
+			sample_values=[{"component": "body", "index": 1, "value": "Asha"}]))
+		name, _ = whatomate.upsert_template(values)
+		buttons = tb.get_builder_defaults(name)["template"]["buttons"]
+		self.assertEqual([b["type"] for b in buttons], ["Download E-Pass", "Link"])
+		self.assertEqual(buttons[1]["url"], "https://indiantalent.org")
+
 	def test_create_template_with_buttons(self):
 		from ito_customization.ito_customization.doc_events import whatsapp_template_builder as tb
 
