@@ -406,24 +406,71 @@ def apply_corrections(record: dict, corrections: dict | None) -> None:
 # --------------------------------------------------------------------------------------------------
 
 
+def _subject_codes(name: str, abbr: str | None) -> set[str]:
+	"""Keys a School Subject is known by: its abbreviation and the code in brackets in its name."""
+	paren = re.search(r"\(([A-Za-z]+)\)\s*$", name)
+	return {(abbr or "").upper(), paren.group(1).upper() if paren else ""} - {""}
+
+
+# Words that do not tell subjects apart, ignored when a header is matched to a subject by name.
+NAME_FILLER = {"NATIONAL", "INTERNATIONAL", "OLYMPIAD", "EXAM", "EXAMS", "TEACHER", "COORDINATOR", "THE", "OF", "AND"}
+
+
+def _name_words(text: str) -> frozenset[str]:
+	"""Words of a subject name or header, without the code in brackets and filler words."""
+	text = re.sub(r"\([^)]*\)", " ", _header(text))
+	return frozenset(re.findall(r"[A-Z]+", text)) - NAME_FILLER
+
+
+def subject_for(header: str, ctx) -> str | None:
+	"""The School Subject a column header means: by key (code or keyword), else by name.
+
+	By name, every word of the subject's name must be in the header. Subjects of the exam
+	schedule are tried first, and the longest name wins ("WOF Indian Heritage Olympiad")."""
+	subject = ctx.subject_by_key.get(subject_key(header) or "")
+	if subject:
+		return subject
+	words = _name_words(header)
+	if not words:
+		return None
+	for names in (ctx.schedule, ctx.subject_words):
+		found = [n for n in names if ctx.subject_words.get(n) and ctx.subject_words[n] <= words]
+		if found:
+			return max(found, key=lambda n: len(ctx.subject_words[n]))
+	return None
+
+
 def build_context(exam_detail: str) -> frappe._dict:
 	ed = frappe.get_doc("Yearly Exam Date", exam_detail)
 	if ed.docstatus != 1 or ed.is_little_champ:
 		frappe.throw(_("Choose a submitted ITO exam schedule (not Little Champ)."))
 
-	by_key = {}
-	for row in frappe.get_all(
-		"School Subject", filters={"little_champ": 0}, fields=["name", "abbr"], order_by="name asc"
-	):
-		paren = re.search(r"\(([A-Za-z]+)\)\s*$", row.name)
-		for key in {(row.abbr or "").upper(), paren.group(1).upper() if paren else ""}:
-			if key:
-				by_key.setdefault(key, row.name)
-
 	schedule = {}
 	for row in ed.target_dates:
 		if row.subject and not row.for_chitrakala and not row.is_little_champ:
 			schedule[row.subject] = {n: row.get(f"tg_date_{n}") for n in (1, 2, 3)}
+
+	subjects = frappe.get_all(
+		"School Subject", filters={"little_champ": 0}, fields=["name", "abbr"], order_by="name asc"
+	)
+	by_key = {}
+	for row in subjects:
+		for key in _subject_codes(row.name, row.abbr):
+			by_key.setdefault(key, row.name)
+	# A subject of this schedule wins over another School Subject with the same key, so a sheet
+	# column finds the subject the schedule uses even when the names differ a little
+	# ("Essay Olympiad (NESO)" in the sheet, "National Essay Olympiad" in the schedule).
+	# Its own codes (abbreviation, code in brackets) first, then the key read from its name.
+	scheduled = [row for row in subjects if row.name in schedule]
+	for row in scheduled:
+		for key in _subject_codes(row.name, row.abbr):
+			by_key[key] = row.name
+	named = {}
+	for row in scheduled:
+		key = subject_key(row.name)
+		if key and not any(key in _subject_codes(r.name, r.abbr) for r in scheduled):
+			named.setdefault(key, row.name)
+	by_key.update(named)
 
 	# Book items per School Subject: {subject: {field: {class}}}, Little Champ subjects included.
 	book_classes = {}
@@ -438,6 +485,7 @@ def build_context(exam_detail: str) -> frappe._dict:
 		exam_detail=ed.name,
 		academic_year=ed.academic_year,
 		subject_by_key=by_key,
+		subject_words={row.name: _name_words(row.name) for row in subjects},
 		schedule=schedule,
 		book_classes=book_classes,
 		book_subjects={
@@ -708,7 +756,7 @@ def _check_staff(record, ctx, clean, issues):
 		elif "OVERALL" in role or role.startswith("COORDINATOR"):
 			subject = "Overall Coordinator"
 		else:
-			subject = ctx.subject_by_key.get(subject_key(role) or "")
+			subject = subject_for(role, ctx)
 		if not subject or subject not in ctx.book_subjects:
 			issues.warning(
 				"staff", _("no School Subject matches this role, the teacher is not saved"), path("name"),
@@ -761,7 +809,7 @@ def _check_enrollment(record, ctx, clean, issues, slot_by_subject_key):
 	clean.slot_gaps = []
 	for header, by_class in record["enrollment"].items():
 		key = subject_key(header)
-		subject = ctx.subject_by_key.get(key or "")
+		subject = subject_for(header, ctx)
 		first_path = spec_path(("enrollment", header, next(iter(by_class), "")))
 		if not subject:
 			issues.error(
@@ -1850,10 +1898,10 @@ def _prefill_value(spec, customer, ctx, school, staff, enrollment, books):
 		elif "OVERALL" in role:
 			subject = "Overall Coordinator"
 		else:
-			subject = ctx.subject_by_key.get(subject_key(role) or "")
+			subject = subject_for(role, ctx)
 		return (staff.get(subject) or {}).get(spec[2])
 	if kind == "enrollment":
-		subject = ctx.subject_by_key.get(subject_key(spec[1]) or "")
+		subject = subject_for(spec[1], ctx)
 		return enrollment.get((subject, class_from_header(spec[2], ctx.classes)))
 	if kind == "slot":
 		field = SLOT_FIELDS.get(subject_key(spec[1]) or "")
