@@ -42,7 +42,7 @@ import re
 import frappe
 from frappe import _
 from dateutil import parser as date_parser
-from frappe.utils import cint, get_datetime, getdate, now_datetime, strip_html, validate_email_address
+from frappe.utils import add_days, cint, flt, get_datetime, getdate, now_datetime, strip_html, validate_email_address
 
 from ito_customization.ito_customization.doc_events.customer import STATE_NAME_TO_CODE
 
@@ -197,6 +197,20 @@ ISSUE_CATEGORIES = {
 # --------------------------------------------------------------------------------------------------
 
 
+# Payment columns of the sheet (group TRANSACTION DETAILS), by header text with only letters kept.
+PAYMENT_COLUMNS = {
+	"MODEOFPAYMENT": "mode",
+	"BANK": "bank",
+	"DDUTRNO": "reference",
+	"AMOUNT": "amount",
+	"PAYMENTSTATUS": "status",
+	"PAYMENTDATE": "date",
+}
+# Payment mode of the sheet -> key of manual_registration_invoice.PAYMENT_MODES.
+SHEET_PAYMENT_MODES = {"UPI": "upi", "QR": "upi", "UTR": "neft", "NEFT": "neft", "RTGS": "neft", "CD": "cash", "CASH": "cash", "DD": "dd"}
+DEPOSIT_BANKS = {"SBI": "SBI", "HDFC": "HDFC", "CANARA": "Canara Bank", "CANARA BANK": "Canara Bank"}
+
+
 def _text(value) -> str:
 	"""A cell as clean text: numbers without '.0', spaces collapsed."""
 	if value is None:
@@ -250,6 +264,9 @@ def _column_spec(group, sub, leaf):
 		return ("enrollment", sub, leaf)
 	if group.startswith("SLOT") and sub:
 		return ("slot", sub)
+	if "TRANSACTION" in group and sub:
+		field = PAYMENT_COLUMNS.get(re.sub(r"[^A-Z]", "", sub))
+		return ("payment", field) if field else None
 	return None
 
 
@@ -267,6 +284,8 @@ def spec_label(spec) -> str:
 		return f"{spec[1].title()}, class {spec[2]}"
 	if kind == "slot":
 		return f"Slot {spec[1].title()}"
+	if kind == "payment":
+		return f"Payment {spec[1]}"
 	if kind == "book":
 		return f"{BOOK_LABELS[spec[1]]} {spec[2].title()}, class {spec[3]}"
 	return spec_path(spec)
@@ -349,6 +368,7 @@ def _empty_record(row_no):
 		"staff": {},
 		"enrollment": {},
 		"slots": {},
+		"payment": {},
 		"books": [],
 		"cells": {},
 		"labels": {},
@@ -359,6 +379,8 @@ def _put_value(record, spec, value):
 	kind = spec[0]
 	if kind == "school":
 		record["school"][spec[1]] = value
+	elif kind == "payment":
+		record["payment"][spec[1]] = value
 	elif kind == "staff":
 		record["staff"].setdefault(spec[1], {})[spec[2]] = value
 	elif kind == "enrollment":
@@ -378,6 +400,8 @@ def _drop_value(record, spec):
 	kind = spec[0]
 	if kind == "school":
 		record["school"].pop(spec[1], None)
+	elif kind == "payment":
+		record["payment"].pop(spec[1], None)
 	elif kind == "staff":
 		record["staff"].get(spec[1], {}).pop(spec[2], None)
 	elif kind == "enrollment":
@@ -392,7 +416,7 @@ def apply_corrections(record: dict, corrections: dict | None) -> None:
 	"""Put the values corrected on the import form in place of the sheet values."""
 	for path, value in (corrections or {}).items():
 		spec = tuple(path.split(SEP))
-		if not spec or spec[0] not in ("school", "staff", "enrollment", "slot", "book"):
+		if not spec or spec[0] not in ("school", "staff", "enrollment", "slot", "book", "payment"):
 			continue
 		if value is None or _text(value) == "":
 			_drop_value(record, spec)
@@ -724,6 +748,7 @@ def check_record(record: dict, ctx) -> frappe._dict:
 	slot_by_subject_key = _check_slots(record, clean, issues)
 	_check_enrollment(record, ctx, clean, issues, slot_by_subject_key)
 	clean.books = _check_books(record["books"], ctx, issues)
+	clean.payment = _read_payment(record["payment"])
 
 	if clean.existing:
 		category, is_lc = frappe.db.get_value(
@@ -1305,6 +1330,206 @@ def revert_row(undo: dict) -> list[str]:
 # --------------------------------------------------------------------------------------------------
 
 
+# --------------------------------------------------------------------------------------------------
+# Billing: Sales Invoice for the registration fee, book Sales Order and Sales Invoice, Payment Entries
+# --------------------------------------------------------------------------------------------------
+
+
+def _add_billing_context(ctx) -> None:
+	"""Companies, the fee item and rate, and the book items with their ERP prices."""
+	from ito_customization.ito_customization import registration_payment as rp
+	from ito_customization.ito_customization.doc_events.web_page import littile_champ_book_order_api as lc
+
+	settings = rp._get_razorpay_settings(form_name=rp.PAGE)[0]
+	ctx.fee_company = settings.company
+	ctx.fee_item = rp._get_registration_fee_item(company=settings.company, form_name=rp.PAGE)
+	ctx.fee_rate = flt(rp._get_registration_fee_rate("INR", form_name=rp.PAGE))
+	if not ctx.fee_item or ctx.fee_rate <= 0:
+		frappe.throw(_("The registration fee item or its rate is not set in ERP."))
+	ctx.book_company = lc._lc_get_razorpay_settings().company
+
+	ctx.book_prices = {}
+	for row in frappe.get_all(
+		"School Subject CT",
+		filters={"parenttype": "School Subject", "parentfield": ("in", BOOK_QTY_FIELDS), "item": ("is", "set")},
+		fields=["parent", "parentfield", "class", "item", "item_price"],
+	):
+		ctx.book_prices[(row.parent, row.parentfield, str(row.get("class")))] = (row.item, flt(row.item_price))
+	items = sorted({item for item, _price in ctx.book_prices.values()})
+	# ERPNext refuses an item whose stock unit has no row in the item's unit table.
+	ctx.book_uom_missing = set(
+		frappe.db.sql_list(
+			"""SELECT i.name FROM `tabItem` i WHERE i.name IN %s AND NOT EXISTS
+			(SELECT 1 FROM `tabUOM Conversion Detail` u WHERE u.parent = i.name AND u.uom = i.stock_uom)""",
+			(items,),
+		)
+		if items
+		else []
+	)
+
+
+def _read_payment(src) -> frappe._dict:
+	"""The payment columns of one row: mode key, bank, UTR/DD number, sheet amount, status, date."""
+	status = _text(src.get("status")).upper()
+	amount = _text(src.get("amount")).replace(",", "")
+	try:
+		amount = float(amount) if amount else None
+	except ValueError:
+		amount = None
+	return frappe._dict(
+		mode=SHEET_PAYMENT_MODES.get(_text(src.get("mode")).upper()),
+		bank=_text(src.get("bank")),
+		reference=_text(src.get("reference")),
+		amount=amount,
+		confirmed=status.startswith("CONFI"),  # also the CONFIREMED typo of the sheet
+		date=_date(src.get("date")) if _text(src.get("date")) else None,
+	)
+
+
+def _bill_school(clean, customer, ctx, import_name) -> tuple[list, list]:
+	"""Create the registration invoice, the book order and the payments of one school, from the
+	students and book counts of the sheet and the prices in ERP. Returns (documents made, notes).
+	The caller holds a savepoint, so an error leaves nothing behind."""
+	from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+
+	from ito_customization.ito_customization.book_order_delivery_charge import (
+		apply_delivery_charge,
+		get_delivery_charge_rate,
+	)
+	from ito_customization.ito_customization.doc_events.web_page import littile_champ_book_order_api as lc
+	from ito_customization.ito_customization.manual_registration_invoice import PAYMENT_MODES, _set_payment_fields
+
+	made, notes = [], []
+	pay = clean.payment
+	today = getdate(frappe.utils.today())
+	posting = min(pay.date, today) if pay.date else today
+	tag = f"ITO Bulk Import {import_name}, sheet row {clean.row_no}"
+	bank = DEPOSIT_BANKS.get(pay.bank.upper(), "SBI") if pay.mode == "cash" else pay.bank
+	details = {
+		"bank_name": bank,
+		"dd_no": pay.reference,
+		"utr_no": pay.reference,
+		"transaction_id": pay.reference,
+		"upi_ref": pay.reference,
+		"date": posting,
+		"amount": pay.amount,
+	}
+	has_fields = pay.mode in PAYMENT_MODES and bool(pay.reference)
+	will_pay = pay.confirmed and has_fields and (pay.amount or 0) > 0
+	if not will_pay:
+		notes.append(_("No payment entry: the sheet's payment is not confirmed, or its mode, reference or amount is missing."))
+
+	def pay_invoice(invoice):
+		entry = get_payment_entry("Sales Invoice", invoice.name)
+		entry.posting_date = entry.reference_date = posting
+		entry.reference_no = pay.reference
+		entry.insert(ignore_permissions=True)
+		entry.submit()
+		made.append({"doctype": entry.doctype, "name": entry.name})
+
+	students = sum(e["no_of_students"] for e in clean.enrollment)
+	fee_billed = frappe.db.sql(
+		"""SELECT si.name FROM `tabSales Invoice` si JOIN `tabSales Invoice Item` i ON i.parent = si.name
+		WHERE si.customer = %s AND si.company = %s AND si.docstatus < 2 AND i.item_code = %s LIMIT 1""",
+		(customer, ctx.fee_company, ctx.fee_item),
+	)
+	if students and fee_billed:
+		notes.append(_("{0} already has a registration invoice, none is created.").format(customer))
+	elif students:
+		invoice = frappe.new_doc("Sales Invoice")
+		invoice.update({"customer": customer, "company": ctx.fee_company, "currency": "INR", "remarks": tag})
+		invoice.set_posting_time = 1
+		invoice.posting_date = invoice.due_date = posting
+		invoice.append("items", {"item_code": ctx.fee_item, "qty": students, "rate": ctx.fee_rate})
+		if has_fields:
+			_set_payment_fields(invoice, pay.mode, details, pay.amount)
+		invoice.insert(ignore_permissions=True)
+		invoice.submit()
+		made.append({"doctype": invoice.doctype, "name": invoice.name})
+		if will_pay:
+			pay_invoice(invoice)
+
+	lines, skipped = [], set()
+	for entry in clean.books:
+		for field in BOOK_QTY_FIELDS:
+			qty = entry.get(field)
+			item, price = ctx.book_prices.get((entry["subject"], field, str(entry["class_grade"])), (None, 0))
+			if not qty or not item:
+				continue
+			if not price or item in ctx.book_uom_missing:
+				skipped.add(item)
+				continue
+			lines.append({"item_code": item, "qty": cint(qty), "rate": price})
+	if skipped:
+		notes.append(
+			_("{0} book item(s) have no price in ERP or no stock unit row, not billed, for example {1}.").format(
+				len(skipped), ", ".join(sorted(skipped)[:3])
+			)
+		)
+	has_order = frappe.db.exists("Sales Order", {"customer": customer, "company": ctx.book_company, "docstatus": ("<", 2)})
+	if lines and has_order:
+		notes.append(_("{0} already has a book Sales Order, no book order is created.").format(customer))
+	elif lines:
+		warehouse = lc._get_delivery_warehouse(ctx.book_company)
+		delivery = add_days(today, 7)
+		order = frappe.new_doc("Sales Order")
+		order.update(
+			{
+				"customer": customer,
+				"company": ctx.book_company,
+				"currency": frappe.db.get_value("Customer", customer, "default_currency") or "INR",
+				"transaction_date": posting,
+				"delivery_date": delivery,
+				"remarks": tag,
+			}
+		)
+		for line in lines:
+			line.update(
+				{
+					"uom": frappe.db.get_value("Item", line["item_code"], "stock_uom"),
+					"warehouse": warehouse,
+					"delivery_date": delivery,
+				}
+			)
+			order.append("items", line)
+		rate = get_delivery_charge_rate(customer, ctx.book_company)
+		# Same as the portal: no GST on a book order, only the delivery charge a school has set.
+		apply_delivery_charge(order, rate, clear_existing_taxes=True)
+		order.insert(ignore_permissions=True)
+		order.submit()
+		made.append({"doctype": order.doctype, "name": order.name})
+		invoice = lc._get_or_create_draft_lc_books_invoice(order, pay.mode if has_fields else None, details, rate)
+		invoice.set_posting_time = 1
+		invoice.posting_date = invoice.due_date = posting
+		invoice.remarks = tag
+		invoice.save(ignore_permissions=True)
+		invoice.submit()
+		made.append({"doctype": invoice.doctype, "name": invoice.name})
+		if will_pay:
+			pay_invoice(invoice)
+	return made, notes
+
+
+def _remove_billing(undo: dict) -> None:
+	"""Cancel and delete the payments, invoices and order that the import made for a school, with their
+	ledger rows. Done before the school itself is reverted, because the Customer cannot be deleted
+	while they link to it."""
+	made = [e for e in undo.get("billing", []) if frappe.db.exists(e["doctype"], e["name"])]
+	rank = {"Payment Entry": 0, "Sales Invoice": 1, "Sales Order": 2}
+	made.sort(key=lambda e: rank[e["doctype"]])
+	for entry in made:
+		doc = frappe.get_doc(entry["doctype"], entry["name"])
+		if doc.docstatus == 1:
+			doc.flags.ignore_permissions = True
+			doc.cancel()
+	for entry in made:
+		frappe.delete_doc(entry["doctype"], entry["name"], force=1, ignore_permissions=True)
+	names = [e["name"] for e in made]
+	if names:
+		frappe.db.delete("GL Entry", {"voucher_no": ("in", names)})
+		frappe.db.delete("Payment Ledger Entry", {"voucher_no": ("in", names)})
+
+
 def _corrections_by_row(doc) -> dict:
 	out = {}
 	for row in doc.get("rows") or []:
@@ -1333,6 +1558,7 @@ def _imported_rows(doc) -> dict:
 def _checked_rows(doc, skip=()):
 	"""(record, clean) for every sheet row of this import, with the form's corrections applied."""
 	ctx = build_context(doc.exam_detail)
+	_add_billing_context(ctx)
 	corrections = _corrections_by_row(doc)
 	only = _school_filter(doc)
 	result = []
@@ -1498,11 +1724,16 @@ def run_import(import_name: str) -> None:
 		try:
 			snap = _snapshot(clean, ctx)
 			customer = import_record(clean, ctx)
+			billed, bill_notes = _bill_school(clean, customer, ctx, import_name)
 			undo = _undo_record(snap, customer, ctx)
+			if billed:
+				undo["billing"] = billed
 			frappe.db.release_savepoint("ito_bulk_import_row")
 			frappe.db.commit()
 			done = _("Updated") if clean.existing else _("Created")
 			summary = f"{done}. {_plan_text(clean)}"
+			summary += "\n" + _("Billing: {0} documents created.").format(len(billed))
+			summary += "".join("\n" + n for n in bill_notes)
 			if clean.get("teacher_notes"):
 				summary += "\n" + "\n".join(f"Teacher skipped: {note}" for note in clean.teacher_notes)
 			results.append(_log_row(record, clean, ctx, "Imported", fixes, summary, undo, customer))
@@ -1545,6 +1776,7 @@ def run_revert(import_name: str) -> None:
 		frappe.db.savepoint("ito_bulk_revert_row")
 		try:
 			undo = json.loads(row.undo_data)
+			_remove_billing(undo)
 			created = {(e["doctype"], e["name"]) for e in undo.get("created", [])}
 			for field, doctype in (("customer", "Customer"), ("exams_summary", "Exams Summary"), ("books_selection", "Books Selection")):
 				if (doctype, row.get(field)) in created:
