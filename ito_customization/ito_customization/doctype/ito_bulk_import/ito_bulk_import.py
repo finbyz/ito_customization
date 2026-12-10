@@ -159,16 +159,34 @@ class ITOBulkImport(Document):
 
 	def _retry_method(self):
 		"""The job method (run_import or run_revert) to run again, or None when the last job did not
-		fail. Without a queue record, only the two statuses that tell the method are trusted."""
+		fail. When the queue has no record (the system cleans failed jobs after a few days), the
+		import's own status and rows tell which job it was."""
 		job = get_job(self._job_id())
 		if not job:
-			return {"Failed": "run_import", "Partially Reverted": "run_revert"}.get(self.status)
+			return self._lost_job_method()
 		state = str(getattr(job.get_status(refresh=False), "value", job.get_status(refresh=False)))
 		if state not in DEAD_JOB_STATES:
 			return None
 		# frappe.enqueue runs every job through execute_job, the real method is in its kwargs
 		method = str((job.kwargs or {}).get("method") or job.func_name or "").rsplit(".", 1)[-1]
 		return method if method in JOB_METHODS else None
+
+	def _lost_job_method(self):
+		"""The job to run again when the queue has no record of it. A running job always has a record,
+		so an import still on Queued or In Progress without one is dead, once it is not brand new.
+		If any row is Reverted the job was a revert, otherwise it was an import. A wrong guess is
+		harmless: an import skips the schools already imported, so it does nothing to a half
+		reverted import, which the user can then revert again."""
+		if self.status == "Partially Reverted":
+			return "run_revert"
+		if self.status == "Failed":
+			return "run_import"
+		if self.status not in RUNNING:
+			return None
+		if (frappe.utils.now_datetime() - frappe.utils.get_datetime(self.modified)).total_seconds() < 120:
+			return None  # just queued, the job may not be in the queue yet
+		reverting = frappe.db.exists("ITO Bulk Import Log", {"parent": self.name, "status": "Reverted"})
+		return "run_revert" if reverting else "run_import"
 
 	def _enqueue(self, method):
 		self.db_set("status", "Queued")
