@@ -72,6 +72,21 @@ const ito_import = {
 			}
 		}
 
+		// The queue decides, not the status: a killed job leaves the import on In Progress.
+		if (!frm.is_new() && !frm.is_dirty()) {
+			frappe.call({
+				method: `${ITO_FORM_API}.run_action`,
+				args: { name: frm.doc.name, action: "can_retry_job", args: {} },
+			}).then(r => {
+				if (!r.message || (frm.custom_buttons || {})[__("Retry Job")]) return;
+				frm.add_custom_button(__("Retry Job"), () =>
+					frappe.confirm(
+						__("The background job of this import failed. Run it again? Schools already imported are skipped."),
+						() => ito_import.call(frm, "retry_job", {}, __("Starting..."))
+					));
+			});
+		}
+
 		if (frm.is_new() || frm.is_dirty() || !frm.doc.import_file || running) return;
 
 		frm.add_custom_button(frm.doc.status === "Draft" ? __("Validate") : __("Check Again"), () =>

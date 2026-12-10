@@ -7,10 +7,14 @@ import frappe
 from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint
+from frappe.utils.background_jobs import get_job
 
 from ito_customization.ito_customization import bulk_registration_import as importer
 
 RUNNING = ("Queued", "In Progress")
+# Queue states of a job that died. Retry Job is offered for these, whatever status the import shows.
+DEAD_JOB_STATES = ("failed", "stopped", "canceled")
+JOB_METHODS = ("run_import", "run_revert")
 FILTERS = ("All", "Ready", "Warnings", "Errors", "New", "Updates", "Imported", "Reverted")
 PAGE_LENGTH = 50
 # Form buttons run through run_action, so the browser never sends the rows back.
@@ -22,6 +26,8 @@ ACTIONS = (
 	"add_subject_to_schedule",
 	"start_import",
 	"start_revert",
+	"retry_job",
+	"can_retry_job",
 )
 
 
@@ -129,6 +135,41 @@ class ITOBulkImport(Document):
 			frappe.throw(_("There is nothing to revert."))
 		self._enqueue("run_revert")
 
+	@frappe.whitelist()
+	def can_retry_job(self):
+		"""True when the background job of this import died: its queue record says failed, stopped or
+		canceled. The import's own status is not used, a killed job leaves it on In Progress."""
+		self.check_permission("write")
+		return bool(self._retry_method())
+
+	@frappe.whitelist()
+	def retry_job(self):
+		"""Run the background job of this import again after it failed. Whatever the import's status
+		is, only the job's state in the queue decides: a job that is queued or running is not started
+		twice."""
+		self.check_permission("write")
+		method = self._retry_method()
+		if not method:
+			frappe.throw(_("There is no failed background job to retry for this import."))
+		self._enqueue(method)
+		return method
+
+	def _job_id(self):
+		return f"ito_bulk_import::{self.name}"
+
+	def _retry_method(self):
+		"""The job method (run_import or run_revert) to run again, or None when the last job did not
+		fail. Without a queue record, only the two statuses that tell the method are trusted."""
+		job = get_job(self._job_id())
+		if not job:
+			return {"Failed": "run_import", "Partially Reverted": "run_revert"}.get(self.status)
+		state = str(getattr(job.get_status(refresh=False), "value", job.get_status(refresh=False)))
+		if state not in DEAD_JOB_STATES:
+			return None
+		# frappe.enqueue runs every job through execute_job, the real method is in its kwargs
+		method = str((job.kwargs or {}).get("method") or job.func_name or "").rsplit(".", 1)[-1]
+		return method if method in JOB_METHODS else None
+
 	def _enqueue(self, method):
 		self.db_set("status", "Queued")
 		frappe.enqueue(
@@ -136,7 +177,7 @@ class ITOBulkImport(Document):
 			queue="long",
 			timeout=3600,
 			import_name=self.name,
-			job_id=f"ito_bulk_import::{self.name}",
+			job_id=self._job_id(),
 			deduplicate=True,
 			enqueue_after_commit=True,
 		)
