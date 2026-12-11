@@ -250,6 +250,16 @@ const ito_import = {
 		const staff = (p.staff || []).length
 			? p.staff.map((s) => `<div>${esc(s.role)}: ${esc([s.name, s.mobile, s.email].filter(Boolean).join(", "))}</div>`).join("")
 			: `<div class="text-muted">${__("No staff.")}</div>`;
+		// A failed row says where it stopped and why, on the card itself, with its Error Log.
+		const f = r.status === "Failed" ? r.d.failure : null;
+		const failure_html = f ? `
+			<div style="margin-top:6px;padding:6px 8px;border-radius:6px;background:var(--red-50, #fef2f2);color:var(--red-700, #b91c1c);font-size:12px">
+				<div><b>${__("Failed while {0}", [esc(f.step)])}</b> <span class="text-muted">(${esc(f.type)})</span></div>
+				<div style="white-space:pre-wrap">${esc(f.text)}</div>
+				${f.hint ? `<div style="margin-top:2px;color:var(--text-color)">${esc(f.hint)}</div>` : ""}
+				${f.log ? `<div style="margin-top:2px"><a href="/app/error-log/${encodeURIComponent(f.log)}" target="_blank">${__("Open Error Log {0}", [esc(f.log)])}</a></div>` : ""}
+			</div>` : (r.status === "Failed" && r.message
+				? `<div style="margin-top:6px;color:var(--red-700, #b91c1c);font-size:12px;white-space:pre-wrap">${esc(r.message.split("\n")[0])}</div>` : "");
 		const result_lines = ["Imported", "Failed", "Reverted"].includes(r.status)
 			? `<div class="text-muted" style="white-space:pre-wrap;margin-bottom:6px">${esc((r.message || "").split("\n").filter((l) => !l.startsWith("Warning:")).slice(0, 6).join("\n"))}</div>` : "";
 
@@ -268,6 +278,7 @@ const ito_import = {
 				</div>
 				${links ? `<div style="margin-top:4px;font-size:12px">${links}</div>` : ""}
 				${issue_html ? `<div style="margin-top:6px;font-size:12px">${issue_html}</div>` : ""}
+				${failure_html}
 				<div class="ito-body" style="display:none;margin-top:8px;font-size:12px">
 					${result_lines}
 					<div style="font-weight:600">${__("School details")}</div>${changes}

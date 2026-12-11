@@ -1064,6 +1064,7 @@ def import_record(clean, ctx) -> str:
 	from ito_customization.ito_customization import api
 
 	customer = frappe.get_doc("Customer", clean.existing) if clean.existing else frappe.new_doc("Customer")
+	_step(clean, _("creating the school (Customer {0})") if customer.is_new() else _("updating the school (Customer {0})"), clean.existing or clean.school_code)
 	if customer.is_new():
 		# Little Champ schools are always "Littlechamp" (the Customer validate hook enforces it on every save,
 		# but links are checked before that hook runs on insert, so it is set here too).
@@ -1083,6 +1084,7 @@ def import_record(clean, ctx) -> str:
 		customer.save(ignore_permissions=True)
 
 	if clean.address and clean.city:
+		_step(clean, _("saving the school address"))
 		api.create_or_update_address(
 			customer.name,
 			{
@@ -1096,23 +1098,71 @@ def import_record(clean, ctx) -> str:
 		)
 
 	if clean.principal:
+		_step(clean, _("saving the principal contact {0}"), clean.principal.get("name"))
 		api.create_or_update_principal(clean.principal, customer.name)
 
 	# A teacher that cannot be saved (its email belongs to another school's teacher ...) is skipped
 	# with a note on the row; the rest of the school still imports. Unchanged teachers are not saved.
 	clean.teacher_notes = []
 	if clean.staff:
+		_step(clean, _("saving the teachers (Teacher records and the school's Teachers Details table)"))
 		api.create_or_update_teachers(
 			_merge_staff(customer.name, clean.staff), customer.name, skipped=clean.teacher_notes
 		)
 
 	if clean.enrollment:
+		_step(clean, _("saving the Exams Summary (exam rows)"))
 		_update_exams_summary(customer.name, clean, ctx)
 
 	if clean.books:
+		_step(clean, _("saving the Books Selection (book counts)"))
 		_update_books_selection(customer, clean, ctx)
 
 	return customer.name
+
+
+def _step(clean, text, *args):
+	"""Remember what a row is doing, so a failure says where it stopped."""
+	clean.step = text.format(*args) if args else text
+
+
+def _failure(e, clean, log_name) -> dict:
+	"""What a failed row shows: the step, the error with any messages Frappe collected, and the Error Log."""
+	text = strip_html(str(e) or "").strip()
+	if text in ("''", '""', "None"):
+		text = ""  # KeyError("") and the like print only quotes
+	messages = []
+	for raw in frappe.local.message_log or []:
+		try:
+			message = json.loads(raw).get("message") if isinstance(raw, str) else raw.get("message")
+		except (ValueError, AttributeError):
+			message = raw
+		message = strip_html(str(message or "")).strip()
+		if message and message not in text and message not in messages:
+			messages.append(message)
+	text = "\n".join([text] + messages if text else messages) or _("no message, see the Error Log")
+	return {
+		"step": clean.get("step") or _("checking the row"),
+		"type": type(e).__name__,
+		"text": text,
+		"hint": _failure_hint(e, text),
+		"log": log_name,
+	}
+
+
+def _failure_hint(e, text) -> str | None:
+	"""A plain reading of the errors that come up most."""
+	if "Too many queued background jobs" in text:
+		return _("The background queue was full at that moment. Run Start Import again later: only rows not imported yet are tried.")
+	if isinstance(e, frappe.LinkValidationError) and "Row #" in text:
+		return _("A table row links to a record that does not exist (for example a teacher renamed or deleted). The row number is the table row, the name after it is the missing record.")
+	if isinstance(e, frappe.LinkValidationError):
+		return _("A field links to a record that does not exist on this site. Create that record or change the value.")
+	if isinstance(e, frappe.MandatoryError):
+		return _("A required field is empty. The text shows the document and the field.")
+	if isinstance(e, frappe.DuplicateEntryError):
+		return _("A record with the same name already exists.")
+	return None
 
 
 def _customer_values(clean, ctx) -> dict:
@@ -1533,6 +1583,7 @@ def _bill_school(clean, customer, ctx, import_name) -> tuple[list, list]:
 		notes.append(_("No payment entry: the sheet's payment is not confirmed, or its mode, reference or amount is missing."))
 
 	def pay_invoice(invoice):
+		_step(clean, _("creating the Payment Entry for Sales Invoice {0}"), invoice.name)
 		entry = get_payment_entry("Sales Invoice", invoice.name)
 		receive = ctx.get("receive_accounts", {}).get(invoice.company)
 		if receive:  # no Razorpay settings: the payment goes to the account set in Accounts Settings
@@ -1553,6 +1604,7 @@ def _bill_school(clean, customer, ctx, import_name) -> tuple[list, list]:
 	if students and fee_billed:
 		notes.append(_("{0} already has a registration invoice, none is created.").format(customer))
 	elif students:
+		_step(clean, _("creating the registration fee Sales Invoice ({0} students)"), students)
 		invoice = frappe.new_doc("Sales Invoice")
 		invoice.update({"customer": customer, "company": ctx.fee_company, "currency": "INR", "remarks": tag})
 		invoice.set_posting_time = 1
@@ -1587,6 +1639,7 @@ def _bill_school(clean, customer, ctx, import_name) -> tuple[list, list]:
 	if lines and has_order:
 		notes.append(_("{0} already has a book Sales Order, no book order is created.").format(customer))
 	elif lines:
+		_step(clean, _("creating the book Sales Order"))
 		warehouse = lc._get_delivery_warehouse(ctx.book_company)
 		delivery = add_days(today, 7)
 		order = frappe.new_doc("Sales Order")
@@ -1615,6 +1668,7 @@ def _bill_school(clean, customer, ctx, import_name) -> tuple[list, list]:
 		order.insert(ignore_permissions=True)
 		order.submit()
 		made.append({"doctype": order.doctype, "name": order.name})
+		_step(clean, _("creating the book Sales Invoice for Sales Order {0}"), order.name)
 		invoice = lc._get_or_create_draft_lc_books_invoice(order, pay.mode if has_fields else None, details, rate)
 		invoice.set_posting_time = 1
 		invoice.posting_date = invoice.due_date = posting
@@ -1791,8 +1845,10 @@ def validate_import(doc) -> None:
 	_log_run(doc, "Validate", doc.summary)
 
 
-def _log_row(record, clean, ctx, status, corrections=None, message=None, undo=None, customer=None):
+def _log_row(record, clean, ctx, status, corrections=None, message=None, undo=None, customer=None, failure=None):
 	details = {"issues": clean.issues, "fields": clean.fields, "preview": _preview(clean, ctx)}
+	if failure:
+		details["failure"] = failure
 	text = message or _plan_text(clean)
 	lines = [text] + [issue_text(i) for i in clean.errors] + [_("Warning: {0}").format(issue_text(i)) for i in clean.warnings]
 	customer = customer or clean.existing
@@ -1862,9 +1918,22 @@ def run_import(import_name: str) -> None:
 			results.append(_log_row(record, clean, ctx, "Imported", fixes, summary, undo, customer))
 		except Exception as e:
 			frappe.db.rollback(save_point="ito_bulk_import_row")
-			frappe.log_error(frappe.get_traceback(), f"ITO Bulk Import {import_name} row {clean.row_no}")
-			row = _log_row(record, clean, ctx, "Failed", fixes)
-			row["message"] = (strip_html(str(e)) or type(e).__name__) + "\n" + row["message"]
+			step = clean.get("step") or _("checking the row")
+			log = frappe.log_error(
+				title=f"ITO Bulk Import {import_name} row {clean.row_no}",
+				message=f"School {clean.school_code}, failed while {step}\n\n{frappe.get_traceback()}",
+				reference_doctype="ITO Bulk Import",
+				reference_name=import_name,
+			)
+			failure = _failure(e, clean, log.name if log else None)
+			row = _log_row(record, clean, ctx, "Failed", fixes, failure=failure)
+			row["message"] = (
+				_("Failed while {0}: {1}").format(failure["step"], failure["text"])
+				+ (f"\n{failure['hint']}" if failure["hint"] else "")
+				+ (f"\n{_('Error Log')}: {failure['log']}" if failure["log"] else "")
+				+ "\n"
+				+ row["message"]
+			)
 			results.append(row)
 		frappe.local.message_log = []
 
