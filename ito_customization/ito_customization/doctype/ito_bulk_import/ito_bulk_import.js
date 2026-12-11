@@ -12,8 +12,14 @@ const ITO_PAGE_LENGTH = 50;
 
 frappe.ui.form.on("ITO Bulk Import", {
 	setup(frm) {
-		frm.set_query("exam_detail", () => ({ filters: { docstatus: 1, is_little_champ: 0 } }));
-		frm.set_query("customer", () => ({ filters: { custom_customer_category: "School Customer" } }));
+		// An ITO schedule imports ITO schools, a Little Champ schedule Little Champ schools.
+		frm.set_query("exam_detail", () => ({ filters: { docstatus: 1 } }));
+		frm.set_query("customer", () => ({
+			filters: {
+				custom_customer_category: "School Customer",
+				custom_is_little_champ: frm.doc.is_little_champ ? 1 : 0,
+			},
+		}));
 		frm.ito_filter = "All";
 		frm.ito_start = 0;
 	},

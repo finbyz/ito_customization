@@ -270,7 +270,14 @@ def sync_school_code(doc, method):
     doc.set(target_field, new_name)
 
 
+# Customer Type of every Little Champ school, whatever the form, import or portal set.
+LC_CUSTOMER_TYPE = "Littlechamp"
+
+
 def validate(doc, method):
+    if doc.custom_is_little_champ:
+        doc.customer_type = LC_CUSTOMER_TYPE
+
     if doc.custom_customer_category != "School Customer":
         return
 

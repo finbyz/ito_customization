@@ -57,6 +57,9 @@ SKIP_FIELDNAMES = {
     # Class names are codes ("Junior KG", "Senior KG"); title case turned them into "Junior Kg",
     # which no class dropdown matches.
     "class",
+    # School codes (LCKA0001) are codes too. The ITO code field is unique and so already skipped;
+    # the Little Champ one is not, and title case made it "Lcka0001".
+    "custom_school_code",
 }
 # Framework modules whose doctypes (and their child tables) must never be re-cased.
 SKIP_MODULES = {

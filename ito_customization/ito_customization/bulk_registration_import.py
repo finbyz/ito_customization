@@ -1,4 +1,16 @@
-"""Bulk import of ITO school registrations from the registration sheet.
+"""Bulk import of ITO and Little Champ school registrations from the registration sheet.
+
+The exam schedule chosen on the import decides the program: an ITO schedule imports ITO schools,
+a Little Champ schedule (Yearly Exam Date.is_little_champ) imports Little Champ schools. The flow,
+checks and log are the same; only these differ (see ctx.is_lc):
+- subjects: the Little Champ School Subjects of the schedule, never the ITO ones,
+- classes: Nursery, Junior KG and Senior KG instead of 1 to 12,
+- school code: LC + state code (LCKA0001), kept in custom_school_code; the Customer is flagged
+  custom_is_little_champ and an existing school must be a Little Champ school,
+- slots: the Little Champ schedule has its own dates per subject and the Customer has no Little
+  Champ slot fields, so a slot only sets the date of that subject's exam rows,
+- the Exams Summary is the school's Little Champ one (is_little_champ, rows "Little Champ"),
+- billing uses the Little Champ registration fee.
 
 One sheet row is one school. A row creates or updates:
 - the Customer (matched by school code), its Address,
@@ -44,9 +56,12 @@ from frappe import _
 from dateutil import parser as date_parser
 from frappe.utils import add_days, cint, flt, get_datetime, getdate, now_datetime, strip_html, validate_email_address
 
-from ito_customization.ito_customization.doc_events.customer import STATE_NAME_TO_CODE
+from ito_customization.ito_customization.doc_events.customer import LC_CUSTOMER_TYPE, STATE_NAME_TO_CODE
+from ito_customization.ito_customization.school_student_list import LC_CLASSES
 
 CLASSES = [str(n) for n in range(1, 13)]
+LC_PREFIX = "LC"  # Little Champ school codes: LC + state code + number
+LC_FEE_FORM = "Little Champ Registration"  # registration fee item and Razorpay page of Little Champ
 SLOT_LETTERS = {"A": 1, "B": 2, "C": 3}  # slot letter -> Yearly Exam Date CT tg_date_<n>
 SEP = "|"  # separator in cell paths, e.g. "staff|PRINCIPAL|email"
 
@@ -132,7 +147,10 @@ BOOK_TEMPLATE_GROUPS = {
 }
 BOOK_TEMPLATE_SUFFIX = {"wb": "WB", "yp": "PYQP", "sg": "OSG", "tb": "TB"}
 
-CLASS_ALIASES = {"LKG": "Junior KG", "JR KG": "Junior KG", "UKG": "Senior KG", "SR KG": "Senior KG"}
+CLASS_ALIASES = {
+	"LKG": "Junior KG", "JR KG": "Junior KG", "JR. KG": "Junior KG", "JKG": "Junior KG",
+	"UKG": "Senior KG", "SR KG": "Senior KG", "SR. KG": "Senior KG", "SKG": "Senior KG",
+}
 
 ADDRESS_FIELDS = {
 	"ADDRESS": "address",
@@ -260,7 +278,8 @@ def _column_spec(group, sub, leaf):
 	for words, book_type in BOOK_GROUPS:
 		if any(word in group for word in words):
 			return ("book", book_type, sub, leaf) if sub and leaf else None
-	if "ENROL" in group and sub and leaf:
+	# "EXAM ENROLLMENT" in the template, "OLYMPIAD EXAM" in the Little Champ admin sheet.
+	if ("ENROL" in group or re.search(r"\bEXAMS?$", group)) and sub and leaf:
 		return ("enrollment", sub, leaf)
 	if group.startswith("SLOT") and sub:
 		return ("slot", sub)
@@ -466,16 +485,18 @@ def subject_for(header: str, ctx) -> str | None:
 
 def build_context(exam_detail: str) -> frappe._dict:
 	ed = frappe.get_doc("Yearly Exam Date", exam_detail)
-	if ed.docstatus != 1 or ed.is_little_champ:
-		frappe.throw(_("Choose a submitted ITO exam schedule (not Little Champ)."))
+	if ed.docstatus != 1:
+		frappe.throw(_("Choose a submitted exam schedule."))
+	is_lc = bool(ed.is_little_champ)
 
+	# Only subjects of the schedule's own program: a Little Champ schedule never offers ITO subjects.
 	schedule = {}
 	for row in ed.target_dates:
-		if row.subject and not row.for_chitrakala and not row.is_little_champ:
+		if row.subject and not row.for_chitrakala and (is_lc or not row.is_little_champ):
 			schedule[row.subject] = {n: row.get(f"tg_date_{n}") for n in (1, 2, 3)}
 
 	subjects = frappe.get_all(
-		"School Subject", filters={"little_champ": 0}, fields=["name", "abbr"], order_by="name asc"
+		"School Subject", filters={"little_champ": int(is_lc)}, fields=["name", "abbr"], order_by="name asc"
 	)
 	by_key = {}
 	for row in subjects:
@@ -505,17 +526,24 @@ def build_context(exam_detail: str) -> frappe._dict:
 	):
 		book_classes.setdefault(row.parent, {}).setdefault(row.parentfield, set()).add(str(row.get("class")))
 
+	# An ITO school may also order the Little Champ books, so ITO matches books of every subject.
+	# A Little Champ school orders only Little Champ books.
+	book_filters = {"little_champ": 1} if is_lc else {}
 	return frappe._dict(
 		exam_detail=ed.name,
 		academic_year=ed.academic_year,
+		is_lc=is_lc,
+		program=_("Little Champ") if is_lc else _("ITO"),
+		exam_classes=list(LC_CLASSES) if is_lc else CLASSES,
 		subject_by_key=by_key,
 		subject_words={row.name: _name_words(row.name) for row in subjects},
 		schedule=schedule,
 		book_classes=book_classes,
 		book_subjects={
 			row.name: (row.abbr or "").upper()
-			for row in frappe.get_all("School Subject", fields=["name", "abbr"])
+			for row in frappe.get_all("School Subject", filters=book_filters, fields=["name", "abbr"])
 		},
+		all_subjects=set(frappe.get_all("School Subject", pluck="name")),
 		little_champ_subjects=set(frappe.get_all("School Subject", {"little_champ": 1}, pluck="name")),
 		classes=set(frappe.get_all("Class", pluck="name")),
 		states={name.lower(): name for name in STATE_NAME_TO_CODE},
@@ -649,6 +677,11 @@ def _whole_number(value):
 	return int(count)
 
 
+def _code_field(ctx) -> str:
+	"""The Customer field that holds the school code: custom_school_code for Little Champ."""
+	return "custom_school_code" if ctx.is_lc else "custom_ito_school_code"
+
+
 def check_record(record: dict, ctx) -> frappe._dict:
 	"""Validate a record and build the clean values to import. Adds 'issues', 'errors', 'warnings'."""
 	issues = Issues(record)
@@ -657,6 +690,9 @@ def check_record(record: dict, ctx) -> frappe._dict:
 	sp = lambda field: spec_path(("school", field))  # noqa: E731
 
 	clean.school_code = _text(src.get("school_code")).upper()
+	if ctx.is_lc and clean.school_code and not clean.school_code.startswith(LC_PREFIX):
+		# Same as the Customer naming: a Little Champ code always starts with LC (KA0001 -> LCKA0001).
+		clean.school_code = LC_PREFIX + clean.school_code
 	clean.school_name = _text(src.get("school_name"))
 	if not clean.school_code:
 		issues.error("missing", _("School Code is missing"), sp("school_code"))
@@ -684,12 +720,12 @@ def check_record(record: dict, ctx) -> frappe._dict:
 	clean.existing = None
 	if clean.school_code:
 		clean.existing = frappe.db.exists("Customer", clean.school_code) or frappe.db.get_value(
-			"Customer", {"custom_ito_school_code": clean.school_code}, "name"
+			"Customer", {_code_field(ctx): clean.school_code}, "name"
 		)
 	# A new school's code must fit its state. An existing school keeps its code, so only warn.
 	code_issue = issues.warning if clean.existing else issues.error
 	if clean.state and clean.school_code:
-		prefix = STATE_NAME_TO_CODE[clean.state]
+		prefix = (LC_PREFIX if ctx.is_lc else "") + STATE_NAME_TO_CODE[clean.state]
 		match = re.match(r"^([A-Z]+)\d+$", clean.school_code)
 		if not match:
 			code_issue("code", _("must be letters followed by digits"), sp("school_code"))
@@ -745,7 +781,7 @@ def check_record(record: dict, ctx) -> frappe._dict:
 			)
 
 	_check_staff(record, ctx, clean, issues)
-	slot_by_subject_key = _check_slots(record, clean, issues)
+	slot_by_subject_key = _check_slots(record, ctx, clean, issues)
 	_check_enrollment(record, ctx, clean, issues, slot_by_subject_key)
 	clean.books = _check_books(record["books"], ctx, issues)
 	clean.payment = _read_payment(record["payment"])
@@ -754,10 +790,10 @@ def check_record(record: dict, ctx) -> frappe._dict:
 		category, is_lc = frappe.db.get_value(
 			"Customer", clean.existing, ["custom_customer_category", "custom_is_little_champ"]
 		)
-		if category and category != "School Customer" or is_lc:
+		if category and category != "School Customer" or bool(is_lc) != ctx.is_lc:
 			issues.error(
 				"customer",
-				_("Customer {0} exists but is not an ITO school").format(clean.existing),
+				_("Customer {0} exists but is not an {1} school").format(clean.existing, ctx.program),
 				sp("school_code"),
 			)
 
@@ -782,7 +818,7 @@ def _check_staff(record, ctx, clean, issues):
 			subject = "Overall Coordinator"
 		else:
 			subject = subject_for(role, ctx)
-		if not subject or subject not in ctx.book_subjects:
+		if not subject or subject not in ctx.all_subjects:
 			issues.warning(
 				"staff", _("no School Subject matches this role, the teacher is not saved"), path("name"),
 				action={"type": "create_subject", "header": role, "key": subject_key(role) or ""},
@@ -811,13 +847,25 @@ def _check_staff(record, ctx, clean, issues):
 		clean.staff[subject] = entry
 
 
-def _check_slots(record, clean, issues):
-	"""Slots: letters A/B/C, stored on the Customer and used for the slot date of the exam rows."""
+def _check_slots(record, ctx, clean, issues):
+	"""Slots: letters A/B/C, stored on the Customer and used for the slot date of the exam rows.
+
+	ITO slots are keyed by subject key. The Customer has no Little Champ slot fields, so a Little
+	Champ slot is keyed by School Subject and only gives the date of that subject's exam rows."""
 	clean.slots = {}
 	slot_by_subject_key = {}
 	for header, value in record["slots"].items():
-		key = subject_key(header)
 		letter = _text(value).upper()
+		if ctx.is_lc:
+			subject = subject_for(header, ctx)
+			if not subject:
+				continue
+			if letter not in SLOT_LETTERS:
+				issues.error("slot", _("must be A, B or C, not {0}").format(letter), spec_path(("slot", header)))
+				continue
+			slot_by_subject_key[subject] = letter
+			continue
+		key = subject_key(header)
 		if key not in SLOT_FIELDS:
 			continue  # e.g. EVS: no exam and no slot field on the school
 		if letter not in SLOT_LETTERS:
@@ -848,7 +896,7 @@ def _check_enrollment(record, ctx, clean, issues, slot_by_subject_key):
 				action={"type": "add_to_schedule", "subject": subject},
 			)
 			continue
-		letter = slot_by_subject_key.get(key)
+		letter = slot_by_subject_key.get(subject if ctx.is_lc else key)
 		slot_date = ctx.schedule[subject].get(SLOT_LETTERS[letter]) if letter else None
 		added = False
 		for class_header, value in by_class.items():
@@ -856,6 +904,11 @@ def _check_enrollment(record, ctx, clean, issues, slot_by_subject_key):
 			class_name = class_from_header(class_header, ctx.classes)
 			if class_name not in ctx.classes:
 				issues.error("class", _("{0} is not a known Class").format(class_header), path)
+				continue
+			if ctx.is_lc and class_name not in LC_CLASSES:
+				issues.error(
+					"class", _("{0} is not a Little Champ class (Nursery, Junior KG, Senior KG)").format(class_header), path
+				)
 				continue
 			count = _whole_number(value)
 			if count is None:
@@ -875,11 +928,18 @@ def _book_subject_candidates(header: str, ctx) -> list[str]:
 	key = subject_key(header) or ""
 	header_up = _header(header)
 	found = []
+	if ctx.is_lc:
+		# A short Little Champ header ("MATHS WB") names the subject the way exam columns do.
+		subject = subject_for(header, ctx)
+		if subject in ctx.book_subjects:
+			found.append(subject)
 	for name, abbr in ctx.book_subjects.items():
 		paren = re.search(r"\(([A-Za-z]+)\)\s*$", name)
 		keys = {abbr, paren.group(1).upper() if paren else ""} - {""}
 		plain = re.sub(r"\s*\([^)]*\)\s*$", "", name).upper()
-		if key in keys or (key and re.search(rf"\b{re.escape(key)}\b", name.upper())) or plain in header_up:
+		if name not in found and (
+			key in keys or (key and re.search(rf"\b{re.escape(key)}\b", name.upper())) or plain in header_up
+		):
 			found.append(name)
 	return found
 
@@ -1005,9 +1065,12 @@ def import_record(clean, ctx) -> str:
 
 	customer = frappe.get_doc("Customer", clean.existing) if clean.existing else frappe.new_doc("Customer")
 	if customer.is_new():
-		customer.customer_type = "Company"
+		# Little Champ schools are always "Littlechamp" (the Customer validate hook enforces it on every save,
+		# but links are checked before that hook runs on insert, so it is set here too).
+		customer.customer_type = LC_CUSTOMER_TYPE if ctx.is_lc else "Company"
 		customer.custom_customer_category = "School Customer"
-		customer.custom_ito_school_code = clean.school_code
+		customer.custom_is_little_champ = int(ctx.is_lc)
+		customer.set(_code_field(ctx), clean.school_code)
 		customer.custom_country = "India"
 
 	# Only fill what the sheet has: an empty cell never clears stored data.
@@ -1088,10 +1151,24 @@ def _merge_staff(customer: str, sheet_staff: dict) -> dict:
 	return coordinators
 
 
+# Exam Summary CT form type of the rows the import writes, per program.
+FORM_TYPES = {False: "ITO Registration", True: "Little Champ"}
+
+
+def _form_type(ctx) -> str:
+	return FORM_TYPES[bool(ctx.is_lc)]
+
+
+def _own_row(row, ctx) -> bool:
+	"""An exam row of the registration itself, not of a book order or another form. The portal leaves
+	the form type empty on the rows it writes."""
+	return (row.form_type or _form_type(ctx)) == _form_type(ctx)
+
+
 def _exams_summary_name(customer, ctx):
 	return frappe.db.get_value(
 		"Exams Summary",
-		{"customer": customer, "exam_detail": ctx.exam_detail, "is_wof": 0, "is_little_champ": 0},
+		{"customer": customer, "exam_detail": ctx.exam_detail, "is_wof": 0, "is_little_champ": int(ctx.is_lc)},
 	)
 
 
@@ -1101,12 +1178,12 @@ def _update_exams_summary(customer: str, clean, ctx) -> None:
 		doc = frappe.get_doc("Exams Summary", name)
 	else:
 		doc = frappe.new_doc("Exams Summary")
-		doc.update({"customer": customer, "exam_detail": ctx.exam_detail, "is_wof": 0, "is_little_champ": 0})
+		doc.update({"customer": customer, "exam_detail": ctx.exam_detail, "is_wof": 0, "is_little_champ": int(ctx.is_lc)})
 
-	# Keep rows of other forms (book orders ...) and the teacher details already typed on ITO rows.
+	# Keep rows of other forms (book orders ...) and the teacher details already typed on exam rows.
 	kept, previous = [], {}
 	for row in doc.exam_summary:
-		if (row.form_type or "ITO Registration") == "ITO Registration":
+		if _own_row(row, ctx):
 			previous[(str(row.get("class")), row.subject)] = row
 		else:
 			kept.append(row)
@@ -1121,7 +1198,7 @@ def _update_exams_summary(customer: str, clean, ctx) -> None:
 		doc.append(
 			"exam_summary",
 			{
-				"form_type": "ITO Registration",
+				"form_type": _form_type(ctx),
 				"subject": entry["subject"],
 				"class": entry["class"],
 				"no_of_students": entry["no_of_students"],
@@ -1346,15 +1423,22 @@ def _add_billing_context(ctx) -> None:
 	# The Razorpay settings give the company. When none is found, the receiving account set in Accounts Settings
 	# gives it (the company of the account), and the payment is received in that account.
 	ctx.billing_fallback, ctx.receive_accounts = [], {}
+	fee_form = LC_FEE_FORM if ctx.is_lc else rp.PAGE
 	try:
-		ctx.fee_company = rp._get_razorpay_settings(form_name=rp.PAGE)[0].company
+		if ctx.is_lc:
+			# Only the Little Champ page: _get_razorpay_settings falls back to other forms' companies.
+			from multi_company_razorpay.api import get_settings_for_page
+
+			ctx.fee_company = get_settings_for_page(fee_form).company
+		else:
+			ctx.fee_company = rp._get_razorpay_settings(form_name=rp.PAGE)[0].company
 	except Exception:
 		frappe.local.message_log = []
 		ctx.fee_company = _fallback_account(ctx, "custom_ito_import_fee_account", _("Registration Fee Receiving Account"))
-	ctx.fee_item = rp._get_registration_fee_item(company=ctx.fee_company, form_name=rp.PAGE)
-	ctx.fee_rate = flt(rp._get_registration_fee_rate("INR", form_name=rp.PAGE))
+	ctx.fee_item = rp._get_registration_fee_item(company=ctx.fee_company, form_name=fee_form)
+	ctx.fee_rate = flt(rp._get_registration_fee_rate("INR", form_name=fee_form))
 	if not ctx.fee_item or ctx.fee_rate <= 0:
-		frappe.throw(_("The registration fee item or its rate is not set in ERP."))
+		frappe.throw(_("The {0} registration fee item or its rate is not set in ERP.").format(ctx.program))
 	# ctx.book_company = lc._lc_get_razorpay_settings().company
 	try:
 		ctx.book_company = lc._lc_get_razorpay_settings().company
@@ -1578,8 +1662,8 @@ def _school_filter(doc):
 	"""School codes to keep when the import is for one school only."""
 	if not doc.get("customer"):
 		return None
-	code, name = frappe.db.get_value("Customer", doc.customer, ["custom_ito_school_code", "name"])
-	return {c.upper() for c in (code, name) if c}
+	values = frappe.db.get_value("Customer", doc.customer, ["custom_ito_school_code", "custom_school_code", "name"])
+	return {c.upper() for c in values if c}
 
 
 def _imported_rows(doc) -> dict:
@@ -1873,7 +1957,8 @@ def _notify(doc, subject):
 
 
 def create_subject(subject_name: str, abbr: str, exam_detail: str | None = None) -> str:
-	"""Create an ITO School Subject and, when an exam schedule is given, add it there."""
+	"""Create a School Subject and, when an exam schedule is given, add it there. The subject is a
+	Little Champ one when the schedule is."""
 	frappe.has_permission("School Subject", "create", throw=True)
 	subject_name = _text(subject_name)
 	abbr = _text(abbr).upper()
@@ -1883,7 +1968,7 @@ def create_subject(subject_name: str, abbr: str, exam_detail: str | None = None)
 		doc = frappe.new_doc("School Subject")
 		doc.name = subject_name
 		doc.abbr = abbr
-		doc.little_champ = 0
+		doc.little_champ = cint(exam_detail and frappe.db.get_value("Yearly Exam Date", exam_detail, "is_little_champ"))
 		doc.insert()
 	if exam_detail:
 		add_to_schedule(exam_detail, subject_name)
@@ -1906,7 +1991,7 @@ def add_to_schedule(exam_detail: str, subject: str) -> None:
 			"docstatus": ed.docstatus,
 			"subject": subject,
 			"school_subject": frappe.db.get_value("School Subject", subject, "abbr"),
-			"is_little_champ": frappe.db.get_value("School Subject", subject, "little_champ") or 0,
+			"is_little_champ": frappe.db.get_value("School Subject", subject, "little_champ") or ed.is_little_champ or 0,
 			"for_chitrakala": 0,
 		}
 	)
@@ -1931,8 +2016,8 @@ def _template_headers(ctx) -> list[tuple]:
 		for leaf in ("NAME", "MOBILE", "EMAIL"):
 			headers.append(("STAFF DETAILS", role, leaf))
 	for subject in subjects:
-		for class_name in CLASSES:
-			headers.append(("EXAM ENROLLMENT", subject.upper(), class_name))
+		for class_name in ctx.exam_classes:
+			headers.append(("EXAM ENROLLMENT", subject.upper(), class_name.upper()))
 	for book_type in ("wb", "yp", "sg", "tb"):
 		for subject, fields in sorted(ctx.book_classes.items()):
 			classes = set()
@@ -2036,23 +2121,38 @@ def _instructions_sheet(wb, ctx):
 	from openpyxl.styles import Font
 
 	ws = wb.create_sheet("INSTRUCTIONS")
+	code = f"{LC_PREFIX}KA1729" if ctx.is_lc else "KA1729"
+	first_subject = next(iter(ctx.schedule), "").upper() if ctx.is_lc else "SCIENCE OLYMPIAD (ISO)"
+	first_class = ctx.exam_classes[0].upper() if ctx.is_lc else "5"
 	lines = [
 		("How to fill this sheet", True),
-		(f"Exam schedule: {ctx.exam_detail} ({ctx.academic_year}). One row per school, starting at row 4.", False),
+		(f"{ctx.program} exam schedule: {ctx.exam_detail} ({ctx.academic_year}). One row per school, starting at row 4.", False),
 		("Do not change the 3 header rows. Columns are read by their header text.", False),
 		("", False),
 		("Column groups", True),
-		("REGISTRATION DATE, SCHOOL CODE, SCHOOL NAME, MOBILE, EMAIL: the school. School Code must start with the state code (KA for Karnataka).", False),
+		(
+			"REGISTRATION DATE, SCHOOL CODE, SCHOOL NAME, MOBILE, EMAIL: the school. "
+			+ (
+				"School Code must start with LC and the state code (LCKA for Karnataka); LC is added when it is missing."
+				if ctx.is_lc
+				else "School Code must start with the state code (KA for Karnataka)."
+			),
+			False,
+		),
 		("SCHOOL ADDRESS DETAILS: address, city, taluka, district, state (pick from the list) and 6-digit PIN code. Address and City go together.", False),
 		("STAFF DETAILS: name, 10-digit mobile and email for the principal, the overall coordinator and each subject teacher.", False),
-		("EXAM ENROLLMENT: number of students per subject and class (whole numbers).", False),
+		(
+			"EXAM ENROLLMENT: number of students per subject and class (whole numbers)."
+			+ (" Classes: Nursery, Junior KG, Senior KG." if ctx.is_lc else ""),
+			False,
+		),
 		("ORDER COUNT groups: number of books per subject and class. Workbook, Previous Year Paper, Student Guide and Text Book.", False),
 		("SLOT (A/B/C): the exam slot per subject. The slot dates come from the exam schedule.", False),
 		("", False),
 		("Example row", True),
-		("SCHOOL CODE: KA1729   SCHOOL NAME: Example Public School   STATE: KARNATAKA   PIN CODE: 572101", False),
+		(f"SCHOOL CODE: {code}   SCHOOL NAME: Example Public School   STATE: KARNATAKA   PIN CODE: 572101", False),
 		("PRINCIPAL NAME: A Kumar   MOBILE: 9876543210   EMAIL: principal@example.com", False),
-		("EXAM ENROLLMENT, SCIENCE OLYMPIAD (ISO), class 5: 30   SLOT, SCIENCE OLYMPIAD (ISO): A", False),
+		(f"EXAM ENROLLMENT, {first_subject}, class {first_class}: 30   SLOT, {first_subject}: A", False),
 		("", False),
 		("Empty cells never clear data already saved for a school. Re-importing the same school updates it.", False),
 	]
@@ -2077,7 +2177,7 @@ def download_template(exam_detail: str):
 	frappe.has_permission("ITO Bulk Import", "create", throw=True)
 	ctx = build_context(exam_detail)
 	wb = _build_workbook(ctx, _template_headers(ctx), [], editable_rows=300)
-	_send_workbook(wb, f"ITO Registration Import - {ctx.academic_year}.xlsx")
+	_send_workbook(wb, f"{ctx.program} Registration Import - {ctx.academic_year}.xlsx")
 
 
 @frappe.whitelist()
@@ -2091,13 +2191,13 @@ def download_prefilled(exam_detail: str, customer: str | None = None):
 	else:
 		customers = frappe.get_all(
 			"Exams Summary",
-			filters={"exam_detail": exam_detail, "is_wof": 0, "is_little_champ": 0},
+			filters={"exam_detail": exam_detail, "is_wof": 0, "is_little_champ": int(ctx.is_lc)},
 			pluck="customer",
 			distinct=True,
 		)
 	data = [_prefilled_row(c, ctx, headers) for c in sorted(set(filter(None, customers)))]
 	wb = _build_workbook(ctx, headers, data, editable_rows=len(data) + 100)
-	name = f"ITO Registrations {customer}" if customer else f"ITO Registrations - {ctx.academic_year}"
+	name = f"{ctx.program} Registrations {customer}" if customer else f"{ctx.program} Registrations - {ctx.academic_year}"
 	_send_workbook(wb, f"{name}.xlsx")
 
 
@@ -2111,7 +2211,7 @@ def _prefilled_row(customer: str, ctx, headers) -> list:
 	) or {}
 	school = {
 		"registration_date": c.get("custom_registration_date"),
-		"school_code": c.get("custom_ito_school_code") or c.name,
+		"school_code": c.get(_code_field(ctx)) or c.name,
 		"school_name": c.customer_name,
 		"mobile": _plain_mobile(c.get("mobile_no")),
 		"email": c.get("email_id"),
@@ -2134,8 +2234,14 @@ def _prefilled_row(customer: str, ctx, headers) -> list:
 	es = _exams_summary_name(customer, ctx)
 	if es:
 		for row in frappe.get_doc("Exams Summary", es).exam_summary:
-			if (row.form_type or "ITO Registration") == "ITO Registration":
+			if _own_row(row, ctx):
 				enrollment[(row.subject, str(row.get("class")))] = row.no_of_students
+				if ctx.is_lc and row.slot_date:
+					# Little Champ slots live only on the exam rows: the letter whose schedule date it is.
+					dates = ctx.schedule.get(row.subject) or {}
+					letter = next((k for k, n in SLOT_LETTERS.items() if dates.get(n) == row.slot_date), None)
+					if letter:
+						enrollment[("slot", row.subject)] = letter
 	books = {}
 	bs = _open_books_selection(customer)
 	if bs:
@@ -2175,6 +2281,8 @@ def _prefill_value(spec, customer, ctx, school, staff, enrollment, books):
 		subject = subject_for(spec[1], ctx)
 		return enrollment.get((subject, class_from_header(spec[2], ctx.classes)))
 	if kind == "slot":
+		if ctx.is_lc:
+			return enrollment.get(("slot", subject_for(spec[1], ctx)))
 		field = SLOT_FIELDS.get(subject_key(spec[1]) or "")
 		return customer.get(field) if field else None
 	if kind == "book":
