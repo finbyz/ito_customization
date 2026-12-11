@@ -28,6 +28,7 @@ ACTIONS = (
 	"start_revert",
 	"retry_job",
 	"can_retry_job",
+	"mark_dead_job",
 )
 
 
@@ -141,6 +142,25 @@ class ITOBulkImport(Document):
 		canceled. The import's own status is not used, a killed job leaves it on In Progress."""
 		self.check_permission("write")
 		return bool(self._retry_method())
+
+	@frappe.whitelist()
+	def mark_dead_job(self):
+		"""An import whose job died stays on Queued or In Progress and keeps saying it is running.
+		Say what happened instead: Failed for an import, Partially Reverted for a revert. Retry Job
+		still works from either status. Returns True when the status was changed."""
+		self.check_permission("write")
+		if self.status not in RUNNING:
+			return False
+		method = self._retry_method()
+		if not method:
+			return False
+		self.db_set(
+			{
+				"status": "Failed" if method == "run_import" else "Partially Reverted",
+				"summary": _("The background job stopped before it finished. Use Retry Job to run it again."),
+			}
+		)
+		return True
 
 	@frappe.whitelist()
 	def retry_job(self):

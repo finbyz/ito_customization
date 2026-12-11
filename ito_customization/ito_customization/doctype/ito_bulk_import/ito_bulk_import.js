@@ -79,6 +79,13 @@ const ito_import = {
 				args: { name: frm.doc.name, action: "can_retry_job", args: {} },
 			}).then(r => {
 				if (!r.message || (frm.custom_buttons || {})[__("Retry Job")]) return;
+				if (["Queued", "In Progress"].includes(frm.doc.status)) {
+					// The job died but the import still says it is running: correct the status first.
+					return frappe.call({
+						method: `${ITO_FORM_API}.run_action`,
+						args: { name: frm.doc.name, action: "mark_dead_job", args: {} },
+					}).then(() => frm.reload_doc());
+				}
 				frm.add_custom_button(__("Retry Job"), () =>
 					frappe.confirm(
 						__("The background job of this import failed. Run it again? Schools already imported are skipped."),
