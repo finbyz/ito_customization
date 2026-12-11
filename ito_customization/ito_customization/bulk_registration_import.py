@@ -1340,13 +1340,27 @@ def _add_billing_context(ctx) -> None:
 	from ito_customization.ito_customization import registration_payment as rp
 	from ito_customization.ito_customization.doc_events.web_page import littile_champ_book_order_api as lc
 
-	settings = rp._get_razorpay_settings(form_name=rp.PAGE)[0]
-	ctx.fee_company = settings.company
-	ctx.fee_item = rp._get_registration_fee_item(company=settings.company, form_name=rp.PAGE)
+	# settings = rp._get_razorpay_settings(form_name=rp.PAGE)[0]
+	# ctx.fee_company = settings.company
+	# ctx.fee_item = rp._get_registration_fee_item(company=settings.company, form_name=rp.PAGE)
+	# The Razorpay settings give the company. When none is found, the receiving account set in Accounts Settings
+	# gives it (the company of the account), and the payment is received in that account.
+	ctx.billing_fallback, ctx.receive_accounts = [], {}
+	try:
+		ctx.fee_company = rp._get_razorpay_settings(form_name=rp.PAGE)[0].company
+	except Exception:
+		frappe.local.message_log = []
+		ctx.fee_company = _fallback_account(ctx, "custom_ito_import_fee_account", _("Registration Fee Receiving Account"))
+	ctx.fee_item = rp._get_registration_fee_item(company=ctx.fee_company, form_name=rp.PAGE)
 	ctx.fee_rate = flt(rp._get_registration_fee_rate("INR", form_name=rp.PAGE))
 	if not ctx.fee_item or ctx.fee_rate <= 0:
 		frappe.throw(_("The registration fee item or its rate is not set in ERP."))
-	ctx.book_company = lc._lc_get_razorpay_settings().company
+	# ctx.book_company = lc._lc_get_razorpay_settings().company
+	try:
+		ctx.book_company = lc._lc_get_razorpay_settings().company
+	except Exception:
+		frappe.local.message_log = []
+		ctx.book_company = _fallback_account(ctx, "custom_ito_import_book_account", _("Book Order Receiving Account"))
 
 	ctx.book_prices = {}
 	for row in frappe.get_all(
@@ -1366,6 +1380,21 @@ def _add_billing_context(ctx) -> None:
 		if items
 		else []
 	)
+
+
+def _fallback_account(ctx, fieldname, label) -> str:
+	"""The company of the receiving account set in Accounts Settings, used when no Razorpay settings are found."""
+	account = frappe.db.get_single_value("Accounts Settings", fieldname)
+	if not account:
+		frappe.throw(_("No enabled Razorpay settings are found and {0} is not set in Accounts Settings.").format(label))
+	company, account_type, is_group, disabled = frappe.db.get_value(
+		"Account", account, ["company", "account_type", "is_group", "disabled"]
+	)
+	if account_type not in ("Bank", "Cash") or is_group or disabled:
+		frappe.throw(_("{0} {1} must be an enabled Bank or Cash account, not a group.").format(label, account))
+	ctx.receive_accounts[company] = account
+	ctx.billing_fallback.append(_("{0} {1}").format(label, account))
+	return company
 
 
 def _read_payment(src) -> frappe._dict:
@@ -1421,6 +1450,10 @@ def _bill_school(clean, customer, ctx, import_name) -> tuple[list, list]:
 
 	def pay_invoice(invoice):
 		entry = get_payment_entry("Sales Invoice", invoice.name)
+		receive = ctx.get("receive_accounts", {}).get(invoice.company)
+		if receive:  # no Razorpay settings: the payment goes to the account set in Accounts Settings
+			entry.paid_to = receive
+			entry.paid_to_account_currency = frappe.db.get_value("Account", receive, "account_currency")
 		entry.posting_date = entry.reference_date = posting
 		entry.reference_no = pay.reference
 		entry.insert(ignore_permissions=True)
@@ -1609,6 +1642,12 @@ def _file_notes(doc, ctx, cleans) -> str:
 		notes.append(
 			_("{0} has no slot {1} date in {2}; {3} school(s) use it, their exam rows get no date.").format(
 				subject, letter, ctx.exam_detail, count
+			)
+		)
+	if ctx.get("billing_fallback"):
+		notes.append(
+			_("No Razorpay settings found, billing uses Accounts Settings: {0}.").format(
+				", ".join(ctx.billing_fallback)
 			)
 		)
 	duplicate = _same_file_imports(doc)
