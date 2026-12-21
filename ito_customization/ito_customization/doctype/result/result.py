@@ -1,17 +1,61 @@
 import re
 
 import frappe
-from frappe.model.document import Document
 from frappe import _
+from frappe.model.document import Document
+from frappe.model.naming import append_number_if_name_exists
 from frappe.utils import cint, flt
+
+# Uploads with more students than this run in a background job, so the request does not time out.
+SYNC_IMPORT_LIMIT = 300
+
+# Column headers accepted for each template field, after normalize_header().
+# The template uses the snake_case names; the offline school export uses the others.
+HEADER_ALIASES = {
+	"school_code": ["school_code"],
+	"student_name": ["student_name", "students_name", "student_s_name"],
+	"parent_name": ["parent_name", "parents_name", "parent_s_name"],
+	"roll_no": ["roll_no", "roll_number"],
+	"std_id": ["std_id", "class"],
+	"mobile": ["mobile", "mobile_no", "mobile_number"],
+	"email_id": ["email_id", "email"],
+	"qualified_round_two": ["qualified_round_two", "qualified_round_2", "qualified"],
+	"subject_id": ["subject_id", "subject"],
+	"academic_year": ["academic_year"],
+	"round_1_score": ["round_1_score"],
+	"round_1_rank": ["round_1_rank"],
+	"round_1_award": ["round_1_award"],
+	"round_1_topper": ["round_1_topper"],
+	"round_1_message": ["round_1_message"],
+	"round_2_score": ["round_2_score"],
+	"round_2_rank": ["round_2_rank"],
+	"round_2_award": ["round_2_award"],
+	"round_2_topper": ["round_2_topper"],
+	"round_2_message": ["round_2_message"],
+}
+
+# Numeric subject ids used by the old ITO system (the "subjects" sheet of the offline export).
+LEGACY_SUBJECT_IDS = {
+	"3": "International Maths Olympiad",
+	"4": "International Science Olympiad",
+	"7": "General Knowledge International Olympiad",
+	"8": "English International Olympiad",
+	"16": "International Drawing Olympiad",
+	"17": "National Essay Olympiad",
+	"19": "International Computer Olympiad",
+	"20": "National Social Studies Olympiad",
+	"22": "National Logical Reasoning Olympiad",
+}
 
 
 class Result(Document):
 	def autoname(self):
 		if not self.student_name:
-			frappe.throw("Student Name is required")
+			frappe.throw(_("Student Name is required"))
 
-		self.name = self.student_name
+		# Roll numbers carry the school code, so they stay unique where student names do not.
+		base = (self.roll_no or "").strip() or self.student_name
+		self.name = append_number_if_name_exists("Result", base, separator="-")
 
 	def validate(self):
 		self.sync_round_1_values()
@@ -29,7 +73,8 @@ class Result(Document):
 				continue
 
 			round_2_row = round_2_by_subject.get(round_1_row.subject)
-			if not round_2_row and self.qualified:
+			# The importer knows per subject who qualified, so it adds the Round 2 rows itself.
+			if not round_2_row and self.qualified and not self.flags.from_result_import:
 				round_2_row = self.append("round_2", {"subject_2": round_1_row.subject})
 				round_2_by_subject[round_1_row.subject] = round_2_row
 
@@ -40,52 +85,195 @@ class Result(Document):
 
 @frappe.whitelist()
 def upload_results(file_url):
-    """
-    Import Result documents from uploaded CSV/Excel file.
+	"""Import Result documents from an uploaded CSV/Excel file.
 
-    Rows are grouped by roll_no so multiple subjects belonging
-    to the same student are stored in the same Result document.
-    """
+	Rows are grouped by roll number, so the subjects of one student go into one Result.
+	Small files are imported at once; larger ones in a background job that reports back
+	through the `result_import_done` realtime event.
+	"""
+	frappe.has_permission("Result", "create", throw=True)
 
-    if not file_url:
-        frappe.throw(_("Please upload a result file."))
+	rows, _columns = load_result_rows(file_url)
+	file_doc = frappe.get_doc("File", {"file_url": file_url})
 
-    file_doc = frappe.get_doc("File", {"file_url": file_url})
-    file_path = file_doc.get_full_path()
+	grouped = group_results(rows)
+	if not grouped:
+		frappe.throw(_("No row has a roll number. Check that the file has a ROLL NO (roll_no) column."))
 
-    rows = read_result_file(file_path)
+	if len(grouped) <= SYNC_IMPORT_LIMIT:
+		return import_results(rows)
 
-    if not rows:
-        frappe.throw(_("The uploaded file does not contain any data."))
+	frappe.enqueue(
+		import_results_job,
+		queue="long",
+		timeout=4 * 60 * 60,
+		job_id=f"result_import::{file_doc.name}",
+		deduplicate=True,
+		file_url=file_url,
+		user=frappe.session.user,
+	)
+	return {"queued": True, "students": len(grouped), "rows": len(rows)}
 
-    grouped_results = group_results(rows)
 
-    result = {
-        "created": 0,
-        "updated": 0,
-        "rows_processed": len(rows),
-        "errors": [],
-    }
+@frappe.whitelist()
+def validate_results(file_url):
+	"""Check an upload without saving anything.
 
-    for roll_no, student_rows in grouped_results.items():
-        try:
-            import_student_result(
-                roll_no,
-                student_rows,
-                result,
-            )
+	Returns how many students would be created, updated or fail, with the reason for each
+	failure, so the user can fix the file before importing.
+	"""
+	frappe.has_permission("Result", "create", throw=True)
 
-        except Exception:
-            frappe.log_error(
-                frappe.get_traceback(),
-                f"Result Import Error - {roll_no}",
-            )
+	rows, columns = load_result_rows(file_url)
+	grouped = group_results(rows)
+	report = check_results(grouped)
 
-            result["errors"].append(
-                f"{roll_no}: {frappe.get_traceback().splitlines()[-1]}"
-            )
+	report.update(
+		{
+			"rows": len(rows),
+			"students": len(grouped),
+			"rows_without_roll_no": sum(1 for row in rows if not clean_value(row.get("roll_no"))),
+			"ignored_columns": [str(column) for column in columns if column not in HEADER_ALIASES],
+			"missing_columns": [
+				field for field in ("school_code", "student_name", "subject_id") if field not in columns
+			],
+		}
+	)
+	return report
 
-    return result
+
+def load_result_rows(file_url):
+	if not file_url:
+		frappe.throw(_("Please upload a result file."))
+
+	file_doc = frappe.get_doc("File", {"file_url": file_url})
+	rows = read_result_file(file_doc.get_full_path())
+	if not rows:
+		frappe.throw(_("The uploaded file does not contain any data."))
+
+	columns = list(rows[0].keys())
+	if "roll_no" not in columns:
+		frappe.throw(_("The file has no ROLL NO (roll_no) column."))
+
+	return rows, columns
+
+
+def check_results(grouped):
+	"""Predict the import result of each student with a few bulk lookups, saving nothing."""
+	schools = {clean_value(rows[0].get("school_code")) for rows in grouped.values()} - {""}
+	existing_schools = set()
+	for chunk in chunks(sorted(schools), 1000):
+		existing_schools.update(frappe.get_all("Customer", filters={"name": ["in", chunk]}, pluck="name"))
+	existing_schools = {school.lower() for school in existing_schools}
+
+	classes = {name.lower() for name in frappe.get_all("Class", pluck="name")}
+	years = {name.lower() for name in frappe.get_all("School Academic Year", pluck="name")}
+
+	existing_rolls = set()
+	for chunk in chunks(list(grouped), 1000):
+		existing_rolls.update(
+			roll.lower() for roll in frappe.get_all("Result", filters={"roll_no": ["in", chunk]}, pluck="roll_no")
+		)
+
+	subject_cache = {}
+	report = {"create": 0, "update": 0, "errors": [], "warnings": []}
+
+	for roll_no, rows in grouped.items():
+		problems = []
+		first_row = rows[0]
+
+		if not first_value(rows, "student_name"):
+			problems.append(_("Student Name is required"))
+
+		school = clean_value(first_row.get("school_code"))
+		if not school:
+			problems.append(_("School Code is missing"))
+		elif school.lower() not in existing_schools:
+			problems.append(_("Could not find School: {0}").format(school))
+
+		class_name = clean_value(first_row.get("std_id"))
+		if class_name and class_name.lower() not in classes:
+			problems.append(_("Could not find Class: {0}").format(class_name))
+
+		for row in rows:
+			year = clean_value(row.get("academic_year"))
+			if year and year.lower() not in years:
+				problems.append(_("Could not find School Academic Year: {0}").format(year))
+			try:
+				get_subject_from_excel(row.get("subject_id"), subject_cache)
+			except frappe.ValidationError as e:
+				problems.append(get_error_text(e))
+		frappe.clear_messages()
+
+		subjects = [clean_value(row.get("subject_id")) for row in rows if clean_value(row.get("subject_id"))]
+		if len(subjects) != len(set(subjects)):
+			problems.append(_("The same subject appears more than once"))
+
+		if problems:
+			report["errors"].append(f"{roll_no}: {'; '.join(dict.fromkeys(problems))}")
+			continue
+
+		names = {clean_value(row.get("student_name")).lower() for row in rows} - {""}
+		if len(names) > 1:
+			report["warnings"].append(
+				_("{0}: student name differs between subjects, '{1}' will be used").format(
+					roll_no, first_value(rows, "student_name")
+				)
+			)
+
+		report["update" if roll_no.lower() in existing_rolls else "create"] += 1
+
+	return report
+
+
+def chunks(items, size):
+	for start in range(0, len(items), size):
+		yield items[start : start + size]
+
+
+def import_results_job(file_url, user):
+	file_doc = frappe.get_doc("File", {"file_url": file_url})
+	summary = import_results(read_result_file(file_doc.get_full_path()), user=user)
+
+	if summary["errors"]:
+		frappe.log_error(
+			title=f"Result Import: {len(summary['errors'])} students failed ({file_doc.file_name})",
+			message="\n".join(summary["errors"]),
+		)
+
+	shown = dict(summary, errors=summary["errors"][:500], error_count=len(summary["errors"]))
+	frappe.publish_realtime("result_import_done", shown, user=user, after_commit=True)
+
+
+def import_results(rows, user=None):
+	grouped = group_results(rows)
+	summary = {"created": 0, "updated": 0, "rows_processed": len(rows), "errors": []}
+	subject_cache = {}
+	total = len(grouped)
+
+	for index, (roll_no, student_rows) in enumerate(grouped.items(), start=1):
+		frappe.db.savepoint("result_import")
+		try:
+			created = import_student_result(roll_no, student_rows, subject_cache)
+			summary["created" if created else "updated"] += 1
+		except Exception as e:
+			frappe.db.rollback(save_point="result_import")
+			frappe.clear_messages()
+			summary["errors"].append(f"{roll_no}: {get_error_text(e)}")
+
+		if user and (index % 500 == 0 or index == total):
+			frappe.publish_realtime(
+				"result_import_progress",
+				{"progress": index, "total": total},
+				user=user,
+			)
+
+	return summary
+
+
+def get_error_text(error):
+	text = str(error) or error.__class__.__name__
+	return re.sub(r"<[^>]+>", "", text).strip()
 
 
 # ---------------------------------------------------------------------
@@ -93,25 +281,45 @@ def upload_results(file_url):
 # ---------------------------------------------------------------------
 
 def read_result_file(file_path):
-    import os
-    import pandas as pd
+	import os
 
-    extension = os.path.splitext(file_path)[1].lower()
+	import pandas as pd
 
-    if extension == ".csv":
-        dataframe = pd.read_csv(file_path)
+	extension = os.path.splitext(file_path)[1].lower()
 
-    elif extension in [".xlsx", ".xls"]:
-        dataframe = pd.read_excel(file_path)
+	# Read as text so roll numbers, class and subject ids keep their exact form.
+	if extension == ".csv":
+		dataframe = pd.read_csv(file_path, dtype=str)
+	elif extension in [".xlsx", ".xls"]:
+		dataframe = pd.read_excel(file_path, sheet_name=0, dtype=str)
+	else:
+		frappe.throw(_("Only CSV and Excel files are supported."))
 
-    else:
-        frappe.throw(
-            _("Only CSV and Excel files are supported.")
-        )
+	dataframe = dataframe.fillna("")
+	dataframe = dataframe.rename(columns=get_column_map(dataframe.columns))
 
-    dataframe = dataframe.fillna("")
+	return dataframe.to_dict("records")
 
-    return dataframe.to_dict("records")
+
+def normalize_header(header):
+	header = str(header or "").strip().lower().replace("'", "").replace("\u2019", "")
+	return re.sub(r"[^a-z0-9]+", "_", header).strip("_")
+
+
+def get_column_map(columns):
+	alias_to_field = {
+		alias: field
+		for field, aliases in HEADER_ALIASES.items()
+		for alias in aliases
+	}
+
+	column_map = {}
+	for column in columns:
+		field = alias_to_field.get(normalize_header(column))
+		if field and field not in column_map.values():
+			column_map[column] = field
+
+	return column_map
 
 
 # ---------------------------------------------------------------------
@@ -119,317 +327,210 @@ def read_result_file(file_path):
 # ---------------------------------------------------------------------
 
 def group_results(rows):
-    """
-    Group all rows belonging to the same student.
+	"""Group all rows belonging to the same student (same roll number)."""
+	grouped = {}
 
-    Multiple subjects for the same roll number will therefore
-    be stored in one Result document.
-    """
+	for row in rows:
+		roll_no = clean_value(row.get("roll_no"))
+		if roll_no:
+			grouped.setdefault(roll_no, []).append(row)
 
-    grouped = {}
-
-    for row in rows:
-        roll_no = clean_value(
-            row.get("roll_no")
-        )
-
-        if not roll_no:
-            continue
-
-        grouped.setdefault(
-            roll_no,
-            []
-        ).append(row)
-
-    return grouped
+	return grouped
 
 
 # ---------------------------------------------------------------------
 # IMPORT STUDENT RESULT
 # ---------------------------------------------------------------------
 
-def import_student_result(roll_no, rows, result):
-    first_row = rows[0]
+def import_student_result(roll_no, rows, subject_cache=None):
+	"""Create or rebuild the Result of one student. Returns True when created."""
+	subject_cache = {} if subject_cache is None else subject_cache
+	first_row = rows[0]
 
-    existing_name = frappe.db.exists(
-        "Result",
-        {
-            "roll_no": roll_no,
-        },
-    )
+	existing_name = frappe.db.exists("Result", {"roll_no": roll_no})
+	if existing_name:
+		doc = frappe.get_doc("Result", existing_name)
+		# Rebuild child tables during re-import
+		doc.round_1 = []
+		doc.round_2 = []
+	else:
+		doc = frappe.new_doc("Result")
 
-    if existing_name:
-        doc = frappe.get_doc(
-            "Result",
-            existing_name
-        )
+	# Keeping school code exactly as received for now.
+	doc.school = clean_value(first_row.get("school_code"))
+	if not doc.school:
+		frappe.throw(_("School Code is missing"))
 
-        # Rebuild child tables during re-import
-        doc.round_1 = []
-        doc.round_2 = []
+	subjects = [clean_value(row.get("subject_id")) for row in rows if clean_value(row.get("subject_id"))]
+	if len(subjects) != len(set(subjects)):
+		frappe.throw(_("The same subject appears more than once"))
+	doc.student_name = first_value(rows, "student_name")
+	doc.parent_name = first_value(rows, "parent_name")
+	doc.roll_no = roll_no
+	doc.set("class", clean_value(first_row.get("std_id")))
+	doc.mobile = first_value(rows, "mobile")
+	doc.email = first_value(rows, "email_id")
 
-        result["updated"] += 1
+	# Qualification is given per subject: the student qualified if any subject did.
+	doc.qualified = 1 if any(is_qualified(row) for row in rows) else 0
 
-    else:
-        doc = frappe.new_doc("Result")
+	for row in rows:
+		subject = get_subject_from_excel(row.get("subject_id"), subject_cache)
+		add_round_1_row(doc, row, subject)
+		add_round_2_row(doc, row, subject)
 
-        result["created"] += 1
+	doc.flags.from_result_import = True
+	doc.save(ignore_permissions=True)
+	return not existing_name
 
-    # -------------------------------------------------------------
-    # Parent fields
-    # -------------------------------------------------------------
 
-        # Keeping school code exactly as received for now.
-    doc.school = clean_value(
-        first_row.get("school_code")
-    )
+def first_value(rows, field):
+	"""The first non-empty value of `field` among the student's rows."""
+	for row in rows:
+		value = clean_value(row.get(field))
+		if value:
+			return value
+	return ""
 
-    doc.student_name = clean_value(
-        first_row.get("student_name")
-    )
 
-    doc.parent_name = clean_value(
-        first_row.get("parent_name")
-    )
+def is_qualified(row):
+	return cint(flt(clean_value(row.get("qualified_round_two")) or 0)) == 1
 
-    doc.roll_no = roll_no
 
-    doc.qualified = cint(
-        first_row.get("qualified_round_two") or 0
-    )
-
-    doc.set(
-    	"class",
-    	clean_value(first_row.get("std_id"))
-    )
-
-    doc.mobile = clean_value(
-        first_row.get("mobile")
-    )
-
-    doc.email = clean_value(
-        first_row.get("email_id")
-    )
-    # -------------------------------------------------------------
-    # Child tables
-    # -------------------------------------------------------------
-
-    for row in rows:
-        add_round_1_row(
-            doc,
-            row
-        )
-
-        add_round_2_row(
-            doc,
-            row
-        )
-
-    doc.save(
-        ignore_permissions=True
-    )
+def has_value(value):
+	return clean_value(value) != ""
 
 
 # ---------------------------------------------------------------------
 # ROUND 1
 # ---------------------------------------------------------------------
 
-def add_round_1_row(doc, row):
-    subject = clean_value(
-        row.get("subject_id")
-    )
+def add_round_1_row(doc, row, subject):
+	academic_year = clean_value(row.get("academic_year"))
+	score = row.get("round_1_score")
+	rank = row.get("round_1_rank")
 
-    academic_year = clean_value(
-        row.get("academic_year")
-    )
+	# Don't create an empty Round 1 row.
+	if not any([
+		subject,
+		academic_year,
+		has_value(score),
+		has_value(rank),
+		has_value(row.get("round_1_award")),
+		has_value(row.get("round_1_topper")),
+		has_value(row.get("round_1_message")),
+	]):
+		return
 
-    score = row.get("round_1_score")
-    rank = row.get("round_1_rank")
+	child = doc.append("round_1", {})
+	child.subject = subject
+	# Academic year intentionally kept as-is.
+	child.academic_year = academic_year
 
-    # Don't create an empty Round 1 row.
-    if not any([
-        subject,
-        academic_year,
-        score != "",
-        rank != "",
-        row.get("round_1_award"),
-        row.get("round_1_topper"),
-        row.get("round_1_message"),
-    ]):
-        return
+	if has_value(score):
+		child.score = flt(clean_value(score))
+	if has_value(rank):
+		child.rank = cint(flt(clean_value(rank)))
 
-    child = doc.append(
-        "round_1",
-        {}
-    )
-
-    # -------------------------------------------------------------
-    # Dynamic Subject Mapping
-    # -------------------------------------------------------------
-
-    child.subject = get_subject_from_excel(
-        subject
-    )
-
-    # Academic year intentionally kept as-is.
-    child.academic_year = academic_year
-
-    if score != "":
-        child.score = flt(score)
-
-    if rank != "":
-        child.rank = cint(rank)
-
-    child.award = clean_value(
-        row.get("round_1_award")
-    )
-
-    child.topper = clean_value(
-        row.get("round_1_topper")
-    )
-
-    child.message = clean_value(
-        row.get("round_1_message")
-    )
+	child.award = clean_value(row.get("round_1_award"))
+	child.topper = clean_value(row.get("round_1_topper"))
+	child.message = clean_value(row.get("round_1_message"))
 
 
 # ---------------------------------------------------------------------
 # ROUND 2
 # ---------------------------------------------------------------------
 
-def add_round_2_row(doc, row):
-    subject = clean_value(
-        row.get("subject_id")
-    )
+def add_round_2_row(doc, row, subject):
+	score = row.get("round_2_score")
+	rank = row.get("round_2_rank")
+	has_round_2_data = any(
+		has_value(row.get(field))
+		for field in ("round_2_score", "round_2_rank", "round_2_award", "round_2_topper", "round_2_message")
+	)
 
-    academic_year = clean_value(
-        row.get("academic_year")
-    )
+	# Only subjects the student qualified in (or that already have Round 2 marks) get a Round 2 row.
+	if not subject or not (is_qualified(row) or has_round_2_data):
+		return
 
-    score = row.get("round_2_score")
-    rank = row.get("round_2_rank")
+	child = doc.append("round_2", {})
+	child.subject_2 = subject
+	# Academic year intentionally kept as-is.
+	child.academic_year_2 = clean_value(row.get("academic_year"))
 
-    # Don't create an empty Round 2 row.
-    if not any([
-        subject,
-        score != "",
-        rank != "",
-        row.get("round_2_award"),
-        row.get("round_2_topper"),
-        row.get("round_2_message"),
-    ]):
-        return
+	if has_value(score):
+		child.score_2 = clean_value(score)
+	if has_value(rank):
+		child.rank_2 = clean_value(rank)
 
-    child = doc.append(
-        "round_2",
-        {}
-    )
-
-    # -------------------------------------------------------------
-    # Dynamic Subject Mapping
-    # -------------------------------------------------------------
-
-    child.subject_2 = get_subject_from_excel(
-        subject
-    )
-
-    # Academic year intentionally kept as-is.
-    child.academic_year_2 = academic_year
-
-    if score != "":
-        child.score_2 = clean_value(
-            row.get("round_2_score")
-        )
-
-    if rank != "":
-        child.rank_2 = clean_value(
-            row.get("round_2_rank")
-        )
-
-    child.award_2 = clean_value(
-        row.get("round_2_award")
-    )
-
-    child.topper_2 = clean_value(
-        row.get("round_2_topper")
-    )
-
-    child.message_2 = clean_value(
-        row.get("round_2_message")
-    )
+	child.award_2 = clean_value(row.get("round_2_award"))
+	child.topper_2 = clean_value(row.get("round_2_topper"))
+	child.message_2 = clean_value(row.get("round_2_message"))
 
 
 # ---------------------------------------------------------------------
 # DYNAMIC SUBJECT MAPPING
 # ---------------------------------------------------------------------
 
-def get_subject_from_excel(excel_subject):
+def get_subject_from_excel(excel_subject, cache=None):
+	excel_subject = clean_value(excel_subject)
+	if not excel_subject:
+		return None
 
-    excel_subject = clean_value(
-        excel_subject
-    )
+	cache = {} if cache is None else cache
+	if excel_subject not in cache:
+		cache[excel_subject] = resolve_subject(excel_subject, cache)
 
-    if not excel_subject:
-        return None
+	return cache[excel_subject]
 
-    excel_normalized = normalize_subject(
-        excel_subject
-    )
 
-    subjects = frappe.get_all(
-        "School Subject",
-        fields=["name"],
-    )
+def resolve_subject(excel_subject, cache):
+	if "__subjects__" not in cache:
+		cache["__subjects__"] = frappe.get_all("School Subject", fields=["name", "little_champ"])
+	subjects = cache["__subjects__"]
+	names = {subject.name for subject in subjects}
 
-    matches = []
+	# Old system subject id (3 = Maths, 8 = English ...).
+	if excel_subject.isdigit():
+		subject = LEGACY_SUBJECT_IDS.get(excel_subject)
+		if not subject:
+			frappe.throw(_("Subject id {0} is not mapped to a School Subject.").format(excel_subject))
+		if subject not in names:
+			frappe.throw(
+				_("Subject id {0} maps to School Subject '{1}', which does not exist.").format(excel_subject, subject)
+			)
+		return subject
 
-    for subject in subjects:
-        subject_name = clean_value(
-            subject.get("name")
-        )
+	if excel_subject in names:
+		return excel_subject
 
-        subject_normalized = normalize_subject(
-            subject_name
-        )
+	excel_normalized = normalize_subject(excel_subject)
+	exact, partial = [], []
 
-        # Exact normalized match
-        if excel_normalized == subject_normalized:
-            matches.append(subject_name)
-            continue
+	for subject in subjects:
+		subject_normalized = normalize_subject(subject.name)
+		if not subject_normalized:
+			continue
+		if excel_normalized == subject_normalized:
+			exact.append(subject)
+		elif excel_normalized in subject_normalized or subject_normalized in excel_normalized:
+			partial.append(subject)
 
-        # Excel subject contained inside School Subject name
-        if excel_normalized in subject_normalized:
-            matches.append(subject_name)
-            continue
+	for candidates in (exact, partial):
+		if len(candidates) > 1:
+			# Little Champ subjects only win when the file names them.
+			non_lc = [subject for subject in candidates if not subject.little_champ]
+			candidates = non_lc or candidates
+		if len(candidates) == 1:
+			return candidates[0].name
+		if len(candidates) > 1:
+			frappe.throw(
+				_("Multiple School Subjects matched '{0}': {1}").format(
+					excel_subject, ", ".join(subject.name for subject in candidates)
+				)
+			)
 
-        # School Subject name contained inside Excel subject
-        if subject_normalized in excel_normalized:
-            matches.append(subject_name)
-
-    # Remove duplicates while maintaining order.
-    matches = list(dict.fromkeys(matches))
-
-    if len(matches) == 1:
-        return matches[0]
-
-    if len(matches) > 1:
-        frappe.throw(
-            _(
-                "Multiple School Subjects matched '{0}': {1}"
-            ).format(
-                excel_subject,
-                ", ".join(matches),
-            )
-        )
-
-    frappe.throw(
-        _(
-            "Could not map Excel subject '{0}' "
-            "to any School Subject."
-        ).format(
-            excel_subject
-        )
-    )
+	frappe.throw(_("Could not map Excel subject '{0}' to any School Subject.").format(excel_subject))
 
 
 # ---------------------------------------------------------------------
@@ -437,49 +538,25 @@ def get_subject_from_excel(excel_subject):
 # ---------------------------------------------------------------------
 
 def normalize_subject(value):
+	value = clean_value(value).lower()
 
-    value = clean_value(value).lower()
+	# Remove olympiad-related wording.
+	value = re.sub(r"\bolympiad\b", "", value)
 
-    # Remove olympiad-related wording.
-    value = re.sub(
-        r"\bolympiad\b",
-        "",
-        value,
-    )
+	# Remove brackets and their contents.
+	value = re.sub(r"\([^)]*\)", "", value)
 
-    # Remove brackets and their contents.
-    value = re.sub(
-        r"\([^)]*\)",
-        "",
-        value,
-    )
+	# Normalize common subject variations.
+	replacements = {
+		"mathematics": "maths",
+		"math": "maths",
+	}
+	for old_value, new_value in replacements.items():
+		value = re.sub(rf"\b{re.escape(old_value)}\b", new_value, value)
 
-    # Normalize common subject variations.
-    replacements = {
-        "mathematics": "maths",
-        "math": "maths",
-    }
-
-    for old_value, new_value in replacements.items():
-        value = re.sub(
-            rf"\b{re.escape(old_value)}\b",
-            new_value,
-            value,
-        )
-
-    # Replace non-alphanumeric characters with spaces.
-    value = re.sub(
-        r"[^a-z0-9]+",
-        " ",
-        value,
-    )
-
-    # Remove extra spaces.
-    value = " ".join(
-        value.split()
-    )
-
-    return value
+	# Replace non-alphanumeric characters with spaces, then remove extra spaces.
+	value = re.sub(r"[^a-z0-9]+", " ", value)
+	return " ".join(value.split())
 
 
 # ---------------------------------------------------------------------
@@ -487,10 +564,14 @@ def normalize_subject(value):
 # ---------------------------------------------------------------------
 
 def clean_value(value):
-    if value is None:
-        return ""
+	if value is None:
+		return ""
 
-    return str(value).strip()
+	value = str(value).strip()
+	# Excel often stores whole numbers as floats: 3.0 -> 3
+	if re.fullmatch(r"-?\d+\.0+", value):
+		value = value.split(".")[0]
+	return value
 
 
 @frappe.whitelist()
