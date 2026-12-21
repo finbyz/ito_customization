@@ -1083,9 +1083,13 @@ def import_record(clean, ctx) -> str:
 	else:
 		customer.save(ignore_permissions=True)
 
+	# The address, principal and teachers are side records: when one of them cannot be saved it is
+	# rolled back, logged and noted on the row, and the school, its exams, books and billing still
+	# import. The Exams Summary and Books Selection stay required, since billing is built from them.
+	clean.part_notes = []
 	if clean.address and clean.city:
 		_step(clean, _("saving the school address"))
-		api.create_or_update_address(
+		_save_part(clean, _("School address"), lambda: api.create_or_update_address(
 			customer.name,
 			{
 				"school_address": clean.address,
@@ -1095,20 +1099,20 @@ def import_record(clean, ctx) -> str:
 				"taluka": clean.taluka,
 				"district": clean.district,
 			},
-		)
+		))
 
 	if clean.principal:
 		_step(clean, _("saving the principal contact {0}"), clean.principal.get("name"))
-		api.create_or_update_principal(clean.principal, customer.name)
+		_save_part(clean, _("Principal contact"), lambda: api.create_or_update_principal(clean.principal, customer.name))
 
 	# A teacher that cannot be saved (its email belongs to another school's teacher ...) is skipped
 	# with a note on the row; the rest of the school still imports. Unchanged teachers are not saved.
 	clean.teacher_notes = []
 	if clean.staff:
 		_step(clean, _("saving the teachers (Teacher records and the school's Teachers Details table)"))
-		api.create_or_update_teachers(
+		_save_part(clean, _("Teachers"), lambda: api.create_or_update_teachers(
 			_merge_staff(customer.name, clean.staff), customer.name, skipped=clean.teacher_notes
-		)
+		))
 
 	if clean.enrollment:
 		_step(clean, _("saving the Exams Summary (exam rows)"))
@@ -1119,6 +1123,28 @@ def import_record(clean, ctx) -> str:
 		_update_books_selection(customer, clean, ctx)
 
 	return customer.name
+
+
+def _save_part(clean, label, save):
+	"""Run one side save; on an error undo only it, log it and note it on the row."""
+	frappe.db.savepoint("ito_bulk_import_part")
+	try:
+		save()
+		frappe.db.release_savepoint("ito_bulk_import_part")
+	except Exception as e:
+		frappe.db.rollback(save_point="ito_bulk_import_part")
+		log = frappe.log_error(
+			title=f"ITO Bulk Import row {clean.row_no}: {label} not saved",
+			message=f"School {clean.school_code}, failed while {clean.get('step')}\n\n{frappe.get_traceback()}",
+			reference_doctype="Customer",
+			reference_name=clean.get("school_code"),
+		)
+		failure = _failure(e, clean, log.name if log else None)
+		frappe.local.message_log = []
+		clean.part_notes.append(
+			_("{0} not saved: {1}").format(label, failure["text"])
+			+ (f" ({_('Error Log')} {failure['log']})" if failure["log"] else "")
+		)
 
 
 def _step(clean, text, *args):
@@ -1845,10 +1871,12 @@ def validate_import(doc) -> None:
 	_log_run(doc, "Validate", doc.summary)
 
 
-def _log_row(record, clean, ctx, status, corrections=None, message=None, undo=None, customer=None, failure=None):
+def _log_row(record, clean, ctx, status, corrections=None, message=None, undo=None, customer=None, failure=None, notes=None):
 	details = {"issues": clean.issues, "fields": clean.fields, "preview": _preview(clean, ctx)}
 	if failure:
 		details["failure"] = failure
+	if notes:
+		details["not_saved"] = notes
 	text = message or _plan_text(clean)
 	lines = [text] + [issue_text(i) for i in clean.errors] + [_("Warning: {0}").format(issue_text(i)) for i in clean.warnings]
 	customer = customer or clean.existing
@@ -1915,7 +1943,9 @@ def run_import(import_name: str) -> None:
 			summary += "".join("\n" + n for n in bill_notes)
 			if clean.get("teacher_notes"):
 				summary += "\n" + "\n".join(f"Teacher skipped: {note}" for note in clean.teacher_notes)
-			results.append(_log_row(record, clean, ctx, "Imported", fixes, summary, undo, customer))
+			if clean.get("part_notes"):
+				summary += "\n" + "\n".join(clean.part_notes)
+			results.append(_log_row(record, clean, ctx, "Imported", fixes, summary, undo, customer, notes=clean.get("part_notes")))
 		except Exception as e:
 			frappe.db.rollback(save_point="ito_bulk_import_row")
 			step = clean.get("step") or _("checking the row")
