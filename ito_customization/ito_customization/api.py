@@ -757,6 +757,11 @@ def _find_school_teacher(customer, email, name):
 	return None
 
 
+def _same_teacher_name(a, b):
+	"""True when two Teacher names differ only in case or spacing."""
+	return " ".join((a or "").split()).casefold() == " ".join((b or "").split()).casefold()
+
+
 def _email_owner_elsewhere(email, teacher_name):
 	"""Another Teacher (name, school) already using this email, or None."""
 	if not email:
@@ -880,14 +885,24 @@ def create_or_update_teachers(coordinators, customer_name, skipped=None):
 					teacher.save(ignore_permissions=True)
 
 				new_docname = (teacher.name1 or "").strip()
-				if new_docname and teacher.name != new_docname:
+				# Names are compared without case: the database does the same, so "MORE X" and
+				# "More X" are one record, and renaming between them would only add a suffix.
+				if new_docname and not _same_teacher_name(teacher.name, new_docname):
 					if frappe.db.exists("Teacher", new_docname):
 						new_docname = f"{new_docname}-{teacher.name[-4:]}"
 					if teacher.name != new_docname:
+						old_docname = teacher.name
 						_rename_doc(
-							"Teacher", teacher.name, new_docname,
+							"Teacher", old_docname, new_docname,
 							force=True, ignore_permissions=True
 						)
+						# The same teacher may already be listed for an earlier role in this run
+						for row in customer.get("custom_school_teacher_details"):
+							if row.name1 == old_docname:
+								row.name1 = new_docname
+						if old_docname in processed_teacher_names:
+							processed_teacher_names.discard(old_docname)
+							processed_teacher_names.add(new_docname)
 					teacher = frappe.get_doc("Teacher", new_docname)
 				frappe.db.release_savepoint("teacher_row")
 			except Exception as e:
