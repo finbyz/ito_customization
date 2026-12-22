@@ -1,6 +1,8 @@
 {
  "actions": [],
- "creation": "2026-12-07 12:00:00.000000",
+ "autoname": "format:{template_name}-{language}",
+ "creation": "2026-12-07 12:00:00",
+ "description": "WhatsApp templates synced from Whatomate. Only the variable values are edited here.",
  "doctype": "DocType",
  "engine": "InnoDB",
  "field_order": [
@@ -34,30 +36,15 @@
   "column_break_sync",
   "last_synced_on"
  ],
- "links": [],
- "modified": "2026-12-08 10:20:58.877391",
- "modified_by": "Administrator",
- "module": "ITO Customization",
- "owner": "Administrator",
- "row_format": "Dynamic",
- "sort_field": "modified",
- "sort_order": "DESC",
- "states": [],
- "name": "Whatomate Template",
- "autoname": "format:{template_name}-{language}",
- "title_field": "template_name",
- "show_title_field_in_link": 0,
- "search_fields": "display_name,language,category",
- "description": "WhatsApp templates synced from Whatomate. Only the variable values are edited here.",
  "fields": [
   {
    "fieldname": "template_name",
    "fieldtype": "Data",
-   "label": "Template Name",
-   "reqd": 1,
-   "read_only": 1,
    "in_list_view": 1,
-   "in_standard_filter": 1
+   "in_standard_filter": 1,
+   "label": "Template Name",
+   "read_only": 1,
+   "reqd": 1
   },
   {
    "fieldname": "display_name",
@@ -68,10 +55,10 @@
   {
    "fieldname": "language",
    "fieldtype": "Data",
+   "in_list_view": 1,
    "label": "Language",
-   "reqd": 1,
    "read_only": 1,
-   "in_list_view": 1
+   "reqd": 1
   },
   {
    "fieldname": "column_break_main",
@@ -80,26 +67,25 @@
   {
    "fieldname": "status",
    "fieldtype": "Data",
-   "label": "Status",
-   "read_only": 1,
    "in_list_view": 1,
-   "in_standard_filter": 1
+   "in_standard_filter": 1,
+   "label": "Status",
+   "read_only": 1
   },
   {
    "fieldname": "category",
    "fieldtype": "Data",
+   "in_standard_filter": 1,
    "label": "Category",
-   "read_only": 1,
-   "in_standard_filter": 1
+   "read_only": 1
   },
   {
+   "default": "1",
+   "description": "Turned off when the template is no longer approved in Whatomate.",
    "fieldname": "active",
    "fieldtype": "Check",
-   "label": "Active",
-   "default": "1",
-   "read_only": 1,
    "in_list_view": 1,
-   "description": "Turned off when the template is no longer approved in Whatomate."
+   "label": "Active"
   },
   {
    "fieldname": "section_content",
@@ -143,10 +129,10 @@
    "read_only": 1
   },
   {
+   "description": "For each form, which field fills each variable. Bulk sends use this for every record, so nothing is typed per person.",
    "fieldname": "section_mapping",
    "fieldtype": "Section Break",
-   "label": "Fill Variables From",
-   "description": "For each form, which field fills each variable. Bulk sends use this for every record, so nothing is typed per person."
+   "label": "Fill Variables From"
   },
   {
    "fieldname": "mapping_summary",
@@ -160,26 +146,26 @@
    "options": "Whatomate Variable Mapping"
   },
   {
+   "depends_on": "eval:[\"DOCUMENT\",\"IMAGE\",\"VIDEO\"].includes((doc.header_type||\"\").toUpperCase())",
+   "description": "Used by default on every send of this template, so a bulk send needs no choice per person.",
    "fieldname": "section_attachment",
    "fieldtype": "Section Break",
-   "label": "Attachment",
-   "depends_on": "eval:[\"DOCUMENT\",\"IMAGE\",\"VIDEO\"].includes((doc.header_type||\"\").toUpperCase())",
-   "description": "Used by default on every send of this template, so a bulk send needs no choice per person."
+   "label": "Attachment"
   },
   {
+   "depends_on": "eval:(doc.header_type||\"\").toUpperCase()==\"DOCUMENT\"",
+   "description": "PDF of the record: the print format set for that form in Whatomate Settings. Event output PDF: each registration's own copy, e.g. the E-Pass.",
    "fieldname": "document_header",
    "fieldtype": "Select",
    "label": "PDF to Send",
-   "options": "\nPDF of the record\nEvent output PDF",
-   "depends_on": "eval:(doc.header_type||\"\").toUpperCase()==\"DOCUMENT\"",
-   "description": "PDF of the record: the print format set for that form in Whatomate Settings. Event output PDF: each registration's own copy, e.g. the E-Pass."
+   "options": "\nPDF of the record\nEvent output PDF"
   },
   {
+   "default": "E-Pass",
+   "depends_on": "eval:doc.document_header==\"Event output PDF\"",
    "fieldname": "event_output",
    "fieldtype": "Data",
    "label": "Event Output",
-   "default": "E-Pass",
-   "depends_on": "eval:doc.document_header==\"Event output PDF\"",
    "mandatory_depends_on": "eval:doc.document_header==\"Event output PDF\""
   },
   {
@@ -187,18 +173,18 @@
    "fieldtype": "Column Break"
   },
   {
+   "depends_on": "eval:[\"DOCUMENT\",\"IMAGE\",\"VIDEO\"].includes((doc.header_type||\"\").toUpperCase())",
+   "description": "The same file goes to everyone, e.g. the event banner. Can still be changed when sending. Used for Excel lists.",
    "fieldname": "header_file",
    "fieldtype": "Attach",
-   "label": "Default File",
-   "depends_on": "eval:[\"DOCUMENT\",\"IMAGE\",\"VIDEO\"].includes((doc.header_type||\"\").toUpperCase())",
-   "description": "The same file goes to everyone, e.g. the event banner. Can still be changed when sending. Used for Excel lists."
+   "label": "Default File"
   },
   {
+   "collapsible": 1,
+   "description": "Jinja used on any form that has no mapping above. Most templates only need the mapping above.",
    "fieldname": "section_variables",
    "fieldtype": "Section Break",
-   "label": "Variables (advanced)",
-   "description": "Jinja used on any form that has no mapping above. Most templates only need the mapping above.",
-   "collapsible": 1
+   "label": "Variables (advanced)"
   },
   {
    "fieldname": "variables",
@@ -212,10 +198,10 @@
    "label": "Placeholder Guide"
   },
   {
+   "collapsible": 1,
    "fieldname": "section_sync",
    "fieldtype": "Section Break",
-   "label": "Sync",
-   "collapsible": 1
+   "label": "Sync"
   },
   {
    "fieldname": "whatomate_id",
@@ -234,25 +220,39 @@
    "read_only": 1
   }
  ],
+ "link_display_mode": "Search",
+ "links": [],
+ "modified": "2026-12-22 12:50:02.825013",
+ "modified_by": "Administrator",
+ "module": "ITO Customization",
+ "name": "Whatomate Template",
+ "naming_rule": "Expression (old style)",
+ "owner": "Administrator",
  "permissions": [
   {
-   "role": "System Manager",
-   "read": 1,
-   "write": 1,
    "create": 1,
    "delete": 1,
    "email": 1,
-   "print": 1,
-   "report": 1,
    "export": 1,
-   "share": 1
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
   },
   {
-   "role": "ITO Event Manager",
+   "export": 1,
    "read": 1,
-   "write": 1,
    "report": 1,
-   "export": 1
+   "role": "ITO Event Manager",
+   "write": 1
   }
- ]
+ ],
+ "row_format": "Dynamic",
+ "search_fields": "display_name,language,category",
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "template_name"
 }
