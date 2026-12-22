@@ -147,7 +147,7 @@ def save_little_champ_book_order(order_data):
             create_or_update_school_contact(coordinator, customer, "Overall Coordinator")
 
         # ----------------------------------
-        # Books Selection
+        # Study Material Order
         # ----------------------------------
 
         books_selection = data.get("books_selection", [])
@@ -833,7 +833,7 @@ def create_or_update_books_selection(
 ):
 
     books_name = frappe.db.get_value(
-        "Books Selection",
+        "Study Material Order",
         {
             "customer": customer_name
         }
@@ -842,7 +842,7 @@ def create_or_update_books_selection(
     if books_name:
 
         books_doc = frappe.get_doc(
-            "Books Selection",
+            "Study Material Order",
             books_name
         )
 
@@ -851,7 +851,7 @@ def create_or_update_books_selection(
     else:
 
         books_doc = frappe.new_doc(
-            "Books Selection"
+            "Study Material Order"
         )
 
         books_doc.customer = (
@@ -1215,13 +1215,13 @@ def get_customer_from_session_user():
             })
 
     # --------------------------------------------------
-    # Books Selection Data
+    # Study Material Order Data
     # --------------------------------------------------
 
     books_selection = []
 
     bs_name = frappe.db.get_value(
-        "Books Selection",
+        "Study Material Order",
         {
             "customer": customer.name
         }
@@ -1229,13 +1229,13 @@ def get_customer_from_session_user():
 
     frappe.log_error(
         "BOOKS DEBUG",
-        f"Customer={customer.name}\nBooks Selection={bs_name}"
+        f"Customer={customer.name}\nStudy Material Order={bs_name}"
     )
 
     if bs_name:
 
         bs_doc = frappe.get_doc(
-            "Books Selection",
+            "Study Material Order",
             bs_name
         )
 

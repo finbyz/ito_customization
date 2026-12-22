@@ -6225,7 +6225,7 @@
    "hidden": 0,
    "idx": 1,
    "is_child_table": 0,
-   "link_doctype": "Books Selection",
+   "link_doctype": "Study Material Order",
    "link_fieldname": "customer",
    "modified": "2026-11-11 18:34:02.879479",
    "modified_by": "Administrator",

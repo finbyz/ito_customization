@@ -549,12 +549,12 @@ class IgnorePermissionsContext:
 		self.orig_ignore_account = getattr(frappe.flags, "ignore_account_permission", False)
 
 		def custom_has_permission(doctype=None, ptype="read", doc=None, user=None, *args, **kwargs):
-			if doctype in ("Account", "Sales Invoice", "Payment Entry", "Customer", "Item", "Company", "Student Portal", "Registered Students", "Books Selection", "Item Price"):
+			if doctype in ("Account", "Sales Invoice", "Payment Entry", "Customer", "Item", "Company", "Student Portal", "Registered Students", "Study Material Order", "Item Price"):
 				return True
 			return self.orig_has_permission(doctype, ptype=ptype, doc=doc, user=user, *args, **kwargs)
 
 		def custom_perm_has_permission(doctype=None, ptype="read", doc=None, user=None, throw=False, *args, **kwargs):
-			if doctype in ("Account", "Sales Invoice", "Payment Entry", "Customer", "Item", "Company", "Student Portal", "Registered Students", "Books Selection", "Item Price"):
+			if doctype in ("Account", "Sales Invoice", "Payment Entry", "Customer", "Item", "Company", "Student Portal", "Registered Students", "Study Material Order", "Item Price"):
 				return True
 			if self.orig_permissions_has_permission:
 				return self.orig_permissions_has_permission(doctype, ptype=ptype, doc=doc, user=user, throw=throw, *args, **kwargs)
@@ -1668,12 +1668,12 @@ def save_student_portal_book_order(data):
 		else:
 			doc.save(ignore_permissions=True)
 
-		# 2. ALSO Update or Create Books Selection Doc for Customer in ERPNext backend
-		bs_name = frappe.db.get_value("Books Selection", {"customer": customer, "is_submitted": 0}) or frappe.db.get_value("Books Selection", {"customer": customer})
+		# 2. ALSO Update or Create Study Material Order Doc for Customer in ERPNext backend
+		bs_name = frappe.db.get_value("Study Material Order", {"customer": customer, "is_submitted": 0}) or frappe.db.get_value("Study Material Order", {"customer": customer})
 		if bs_name:
-			bs_doc = frappe.get_doc("Books Selection", bs_name)
+			bs_doc = frappe.get_doc("Study Material Order", bs_name)
 		else:
-			bs_doc = frappe.new_doc("Books Selection")
+			bs_doc = frappe.new_doc("Study Material Order")
 			bs_doc.customer = customer
 			bs_doc.order_date = frappe.utils.today()
 

@@ -211,7 +211,7 @@ const ito_import = {
 		const link = (dt, name) => name
 			? `<a href="/app/${frappe.router.slug(dt)}/${encodeURIComponent(name)}" target="_blank">${esc(dt)}: ${esc(name)}</a>`
 			: "";
-		const links = [link("Customer", r.customer), link("Exams Summary", r.exams_summary), link("Books Selection", r.books_selection)]
+		const links = [link("Customer", r.customer), link("Exams Summary", r.exams_summary), link("Study Material Order", r.books_selection)]
 			.filter(Boolean).join(" &middot; ");
 		const kind = p.is_new === undefined ? "" : `<span class="badge" style="margin-left:6px">${p.is_new ? __("New school") : __("Update")}</span>`;
 		const corrected = r.corrections ? `<span class="badge" style="margin-left:6px">${__("Corrected on form")}</span>` : "";

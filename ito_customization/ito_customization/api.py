@@ -1192,12 +1192,12 @@ def get_customer_from_session_user():
 				"slot_date": str(row.slot_date) if getattr(row, "slot_date", None) else ""
 			})
 
-	# Books Selection
+	# Study Material Order
 	books_selection = []
 	books_order_submitted = False
-	bs_name = frappe.db.get_value("Books Selection", {"customer": customer.name})
+	bs_name = frappe.db.get_value("Study Material Order", {"customer": customer.name})
 	if bs_name:
-		bs_doc = frappe.get_doc("Books Selection", bs_name)
+		bs_doc = frappe.get_doc("Study Material Order", bs_name)
 		books_order_submitted = bool(bs_doc.is_submitted)
 		for row in bs_doc.select_books:
 			books_selection.append({

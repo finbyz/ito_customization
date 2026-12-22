@@ -17,9 +17,9 @@ One sheet row is one school. A row creates or updates:
 - the Principal contact and the staff as Teachers on the school,
 - the Exams Summary of the chosen exam schedule (class-wise student counts and slot dates),
 - the subject slots (A/B/C) on the Customer,
-- the open (not submitted) Books Selection of the school, with the book counts of the sheet.
+- the open (not submitted) Study Material Order of the school, with the book counts of the sheet.
 
-Book counts go to the 5 book fields of Books Selection. The sheet's column group says the book type:
+Book counts go to the 5 book fields of Study Material Order. The sheet's column group says the book type:
 	WORKBOOK ...                 -> Practice Workbook (ITO) or Work Book (Little Champ)
 	... STUDENT GUIDE ... / OSG  -> Student Guide
 	PREVIOUS YEAR ... / PYQP     -> Previous Year Paper
@@ -945,7 +945,7 @@ def _book_subject_candidates(header: str, ctx) -> list[str]:
 
 
 def _resolve_book(book_type, header, class_name, ctx):
-	"""(subject, Books Selection field) a book column refers to, or None when no item is set.
+	"""(subject, Study Material Order field) a book column refers to, or None when no item is set.
 
 	Every school row has the same book columns, so each column is matched once per check."""
 	key = (book_type, header, class_name)
@@ -1085,7 +1085,7 @@ def import_record(clean, ctx) -> str:
 
 	# The address, principal and teachers are side records: when one of them cannot be saved it is
 	# rolled back, logged and noted on the row, and the school, its exams, books and billing still
-	# import. The Exams Summary and Books Selection stay required, since billing is built from them.
+	# import. The Exams Summary and Study Material Order stay required, since billing is built from them.
 	clean.part_notes = []
 	if clean.address and clean.city:
 		_step(clean, _("saving the school address"))
@@ -1119,7 +1119,7 @@ def import_record(clean, ctx) -> str:
 		_update_exams_summary(customer.name, clean, ctx)
 
 	if clean.books:
-		_step(clean, _("saving the Books Selection (book counts)"))
+		_step(clean, _("saving the Study Material Order (book counts)"))
 		_update_books_selection(customer, clean, ctx)
 
 	return customer.name
@@ -1291,11 +1291,11 @@ def _update_exams_summary(customer: str, clean, ctx) -> None:
 
 
 def _open_books_selection(customer):
-	return frappe.db.get_value("Books Selection", {"customer": customer, "is_submitted": 0})
+	return frappe.db.get_value("Study Material Order", {"customer": customer, "is_submitted": 0})
 
 
 def _update_books_selection(customer, clean, ctx) -> None:
-	"""Put the sheet's book counts on the school's open Books Selection (the one the Book Order page
+	"""Put the sheet's book counts on the school's open Study Material Order (the one the Book Order page
 	edits), or a new one. Submitted selections are orders already placed and are never changed.
 
 	A subject and class in the sheet gets the sheet's counts for the book types the sheet fills; its
@@ -1303,9 +1303,9 @@ def _update_books_selection(customer, clean, ctx) -> None:
 	"""
 	name = _open_books_selection(customer.name)
 	if name:
-		doc = frappe.get_doc("Books Selection", name)
+		doc = frappe.get_doc("Study Material Order", name)
 	else:
-		doc = frappe.new_doc("Books Selection")
+		doc = frappe.new_doc("Study Material Order")
 		doc.customer = customer.name
 		doc.order_date = clean.registration_date or frappe.utils.nowdate()
 	doc.customer_name = customer.customer_name
@@ -1379,7 +1379,7 @@ def _snapshot(clean, ctx) -> dict:
 		snap["exams_summary"] = {"name": es, "rows": _child_rows(frappe.get_doc("Exams Summary", es), "exam_summary")}
 	bs = _open_books_selection(customer)
 	if bs:
-		snap["books_selection"] = {"name": bs, "rows": _child_rows(frappe.get_doc("Books Selection", bs), "select_books")}
+		snap["books_selection"] = {"name": bs, "rows": _child_rows(frappe.get_doc("Study Material Order", bs), "select_books")}
 	return snap
 
 
@@ -1401,7 +1401,7 @@ def _undo_record(snap, customer, ctx) -> dict:
 	add("Address", frappe.db.exists("Address", {"address_title": customer}), snap["address"])
 	add("Contact", _principal_contact(customer), snap["contact"])
 	add("Exams Summary", _exams_summary_name(customer, ctx), snap["exams_summary"])
-	add("Books Selection", _open_books_selection(customer), snap["books_selection"])
+	add("Study Material Order", _open_books_selection(customer), snap["books_selection"])
 	old_teachers = set((snap["customer"] or {}).get("teacher_ids") or [])
 	for teacher in frappe.get_all("Teacher", {"customer_reference": customer}, pluck="name"):
 		if teacher not in old_teachers:
@@ -1432,8 +1432,8 @@ def revert_row(undo: dict) -> list[str]:
 			notes.append(_("{0} {1} was changed after the import and was left as it is").format(doctype, name))
 			continue
 		doc = frappe.get_doc(doctype, name)
-		if doctype == "Books Selection" and doc.is_submitted:
-			notes.append(_("Books Selection {0} is submitted and was left as it is").format(name))
+		if doctype == "Study Material Order" and doc.is_submitted:
+			notes.append(_("Study Material Order {0} is submitted and was left as it is").format(name))
 			continue
 		doc.update(before.get("values") or {})
 		if doctype == "Customer":
@@ -1443,7 +1443,7 @@ def revert_row(undo: dict) -> list[str]:
 			doc.set("phone_nos", before.get("phone_nos") or [])
 		elif doctype == "Exams Summary":
 			doc.set("exam_summary", before.get("rows") or [])
-		elif doctype == "Books Selection":
+		elif doctype == "Study Material Order":
 			doc.set("select_books", before.get("rows") or [])
 		doc.flags.ignore_validate_update_after_submit = True
 		doc.save(ignore_permissions=True)
@@ -1459,12 +1459,12 @@ def revert_row(undo: dict) -> list[str]:
 
 	# The Customer links its primary Contact and Address, so it goes before them (ERPNext also
 	# removes contacts and addresses linked only to a deleted Customer).
-	for doctype in ("Books Selection", "Exams Summary", "Teacher", "Customer", "Contact", "Address"):
+	for doctype in ("Study Material Order", "Exams Summary", "Teacher", "Customer", "Contact", "Address"):
 		for entry in created.get(doctype, []):
 			if not frappe.db.exists(doctype, entry["name"]):
 				continue
-			if doctype == "Books Selection" and frappe.db.get_value(doctype, entry["name"], "is_submitted"):
-				notes.append(_("Books Selection {0} is submitted and was kept").format(entry["name"]))
+			if doctype == "Study Material Order" and frappe.db.get_value(doctype, entry["name"], "is_submitted"):
+				notes.append(_("Study Material Order {0} is submitted and was kept").format(entry["name"]))
 				continue
 			if doctype != "Teacher" and changed_since(entry):
 				notes.append(_("{0} {1} was changed after the import and was kept").format(doctype, entry["name"]))
@@ -1997,10 +1997,11 @@ def run_revert(import_name: str) -> None:
 			continue
 		frappe.db.savepoint("ito_bulk_revert_row")
 		try:
-			undo = json.loads(row.undo_data)
+			# Rows imported before the rename were saved with the old doctype name
+			undo = json.loads(row.undo_data.replace('"doctype": "Books Selection"', '"doctype": "Study Material Order"'))
 			_remove_billing(undo)
 			created = {(e["doctype"], e["name"]) for e in undo.get("created", [])}
-			for field, doctype in (("customer", "Customer"), ("exams_summary", "Exams Summary"), ("books_selection", "Books Selection")):
+			for field, doctype in (("customer", "Customer"), ("exams_summary", "Exams Summary"), ("books_selection", "Study Material Order")):
 				if (doctype, row.get(field)) in created:
 					frappe.db.set_value("ITO Bulk Import Log", row.name, field, None)
 					row.set(field, None)
@@ -2344,7 +2345,7 @@ def _prefilled_row(customer: str, ctx, headers) -> list:
 	books = {}
 	bs = _open_books_selection(customer)
 	if bs:
-		for row in frappe.get_doc("Books Selection", bs).select_books:
+		for row in frappe.get_doc("Study Material Order", bs).select_books:
 			for field in BOOK_QTY_FIELDS:
 				if row.get(field):
 					books[(row.subject, str(row.class_grade), field)] = row.get(field)

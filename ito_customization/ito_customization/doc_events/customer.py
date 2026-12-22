@@ -55,9 +55,9 @@ def sync_school_name(doc, method=None):
         frappe.db.set_value(
             doctype, {link_field: doc.name}, name_field, doc.customer_name, update_modified=False
         )
-    # Only the open Books Selection: submitted ones are orders already placed.
+    # Only the open Study Material Order: submitted ones are orders already placed.
     frappe.db.set_value(
-        "Books Selection", {"customer": doc.name, "is_submitted": 0}, "customer_name", doc.customer_name,
+        "Study Material Order", {"customer": doc.name, "is_submitted": 0}, "customer_name", doc.customer_name,
         update_modified=False,
     )
 

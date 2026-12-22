@@ -261,15 +261,15 @@ def _wof_create_or_update_olympiad_coordinator(coordinator, customer_name):
 
 def _wof_create_or_update_books_selection(customer_name, books_selection, is_submitted=False):
     books_name = frappe.db.get_value(
-        "Books Selection",
+        "Study Material Order",
         {"customer": customer_name, "is_submitted": 0},
     )
 
     if books_name:
-        books_doc = frappe.get_doc("Books Selection", books_name)
+        books_doc = frappe.get_doc("Study Material Order", books_name)
         books_doc.select_books = []
     else:
-        books_doc = frappe.new_doc("Books Selection")
+        books_doc = frappe.new_doc("Study Material Order")
         books_doc.customer = customer_name
         books_doc.order_date = frappe.utils.nowdate()
 
