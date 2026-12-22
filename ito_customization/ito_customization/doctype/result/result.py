@@ -6,6 +6,8 @@ from frappe.model.document import Document
 from frappe.model.naming import append_number_if_name_exists
 from frappe.utils import cint, flt
 
+from ito_customization.ito_customization.academic_year import year_key
+
 # Uploads with more students than this run in a background job, so the request does not time out.
 SYNC_IMPORT_LIMIT = 300
 
@@ -63,25 +65,38 @@ class Result(Document):
 
 	def sync_round_1_values(self):
 		"""Keep Round 1 score and topper in the matching Round 2 row."""
-		round_2_by_subject = {
-			row.subject_2: row
-			for row in self.round_2 or []
-			if row.subject_2
-		}
-
 		for round_1_row in self.round_1 or []:
 			if not round_1_row.subject:
 				continue
 
-			round_2_row = round_2_by_subject.get(round_1_row.subject)
+			round_2_row = find_row(
+				self.round_2, "subject_2", "academic_year_2", round_1_row.subject, round_1_row.academic_year
+			)
 			# The importer knows per subject who qualified, so it adds the Round 2 rows itself.
 			if not round_2_row and self.qualified and not self.flags.from_result_import:
-				round_2_row = self.append("round_2", {"subject_2": round_1_row.subject})
-				round_2_by_subject[round_1_row.subject] = round_2_row
+				round_2_row = self.append(
+					"round_2", {"subject_2": round_1_row.subject, "academic_year_2": round_1_row.academic_year}
+				)
 
 			if round_2_row:
 				round_2_row.round_1_score = round_1_row.score
 				round_2_row.round_1_topper = round_1_row.topper or ""
+
+
+def find_row(rows, subject_field, year_field, subject, academic_year):
+	"""The child row of this subject and academic year, or None.
+
+	A year written differently ('AY-2026/27', '2026-27') still matches. A blank year on either
+	side matches the last row of the subject.
+	"""
+	matches = [row for row in rows or [] if row.get(subject_field) == subject]
+	key = year_key(academic_year)
+	if key is None:
+		return matches[-1] if matches else None
+
+	same_year = [row for row in matches if year_key(row.get(year_field)) == key]
+	without_year = [row for row in matches if year_key(row.get(year_field)) is None]
+	return (same_year or without_year or [None])[-1]
 
 
 @frappe.whitelist()
@@ -184,12 +199,16 @@ def check_results(grouped):
 		problems = []
 		first_row = rows[0]
 
-		if not first_value(rows, "student_name"):
+		# A student already uploaded keeps the values the file leaves blank.
+		is_new = roll_no.lower() not in existing_rolls
+
+		if is_new and not first_value(rows, "student_name"):
 			problems.append(_("Student Name is required"))
 
 		school = clean_value(first_row.get("school_code"))
 		if not school:
-			problems.append(_("School Code is missing"))
+			if is_new:
+				problems.append(_("School Code is missing"))
 		elif school.lower() not in existing_schools:
 			problems.append(_("Could not find School: {0}").format(school))
 
@@ -203,7 +222,7 @@ def check_results(grouped):
 			if year and year.lower() not in years:
 				problems.append(_("Could not find School Academic Year: {0}").format(year))
 			try:
-				subjects.append(get_row_subject(row, subject_cache))
+				subjects.append((get_row_subject(row, subject_cache), year_key(year)))
 			except frappe.ValidationError as e:
 				problems.append(get_error_text(e))
 		frappe.clear_messages()
@@ -223,7 +242,7 @@ def check_results(grouped):
 				)
 			)
 
-		report["update" if roll_no.lower() in existing_rolls else "create"] += 1
+		report["create" if is_new else "update"] += 1
 
 	return report
 
@@ -345,44 +364,57 @@ def group_results(rows):
 # ---------------------------------------------------------------------
 
 def import_student_result(roll_no, rows, subject_cache=None):
-	"""Create or rebuild the Result of one student. Returns True when created."""
+	"""Create or update the Result of one student. Returns True when created.
+
+	An update changes only the subjects and academic years in the file, and only with the cells
+	that are filled. Everything else on the Result is kept.
+	"""
 	subject_cache = {} if subject_cache is None else subject_cache
 	first_row = rows[0]
 
 	existing_name = frappe.db.exists("Result", {"roll_no": roll_no})
 	if existing_name:
 		doc = frappe.get_doc("Result", existing_name)
-		# Rebuild child tables during re-import
-		doc.round_1 = []
-		doc.round_2 = []
 	else:
 		doc = frappe.new_doc("Result")
 
 	# Keeping school code exactly as received for now.
-	doc.school = clean_value(first_row.get("school_code"))
+	set_if_filled(doc, "school", clean_value(first_row.get("school_code")))
 	if not doc.school:
 		frappe.throw(_("School Code is missing"))
 
 	subjects = [get_row_subject(row, subject_cache) for row in rows]
-	if has_repeated_subject(subjects):
+	if has_repeated_subject(
+		[(subject, year_key(row.get("academic_year"))) for row, subject in zip(rows, subjects)]
+	):
 		frappe.throw(_("The same subject appears more than once"))
-	doc.student_name = first_value(rows, "student_name")
-	doc.parent_name = first_value(rows, "parent_name")
-	doc.roll_no = roll_no
-	doc.set("class", clean_value(first_row.get("std_id")))
-	doc.mobile = first_value(rows, "mobile")
-	doc.email = first_value(rows, "email_id")
 
-	# Qualification is given per subject: the student qualified if any subject did.
-	doc.qualified = 1 if any(is_qualified(row) for row in rows) else 0
+	doc.roll_no = roll_no
+	set_if_filled(doc, "student_name", first_value(rows, "student_name"))
+	set_if_filled(doc, "parent_name", first_value(rows, "parent_name"))
+	set_if_filled(doc, "class", clean_value(first_row.get("std_id")))
+	set_if_filled(doc, "mobile", first_value(rows, "mobile"))
+	set_if_filled(doc, "email", first_value(rows, "email_id"))
 
 	for row, subject in zip(rows, subjects):
 		add_round_1_row(doc, row, subject)
 		add_round_2_row(doc, row, subject)
 
+	# Qualification is given per subject: the student qualified if any subject did. A blank column
+	# leaves it as it was, and so does a file that says "no" for one subject while another has Round 2.
+	if any(is_qualified(row) for row in rows):
+		doc.qualified = 1
+	elif any(has_value(row.get("qualified_round_two")) for row in rows):
+		doc.qualified = 1 if doc.round_2 else 0
+
 	doc.flags.from_result_import = True
 	doc.save(ignore_permissions=True)
 	return not existing_name
+
+
+def set_if_filled(doc, field, value):
+	if has_value(value):
+		doc.set(field, value)
 
 
 def first_value(rows, field):
@@ -407,66 +439,79 @@ def has_value(value):
 # ---------------------------------------------------------------------
 
 def add_round_1_row(doc, row, subject):
+	"""Update the Round 1 row of this subject and year, or add it."""
 	academic_year = clean_value(row.get("academic_year"))
-	score = row.get("round_1_score")
-	rank = row.get("round_1_rank")
+	values = {
+		"subject": subject,
+		"academic_year": academic_year,
+		"score": clean_value(row.get("round_1_score")),
+		"rank": clean_value(row.get("round_1_rank")),
+		"award": clean_value(row.get("round_1_award")),
+		"topper": clean_value(row.get("round_1_topper")),
+		"message": clean_value(row.get("round_1_message")),
+	}
 
 	# Don't create an empty Round 1 row.
-	if not any([
-		subject,
-		academic_year,
-		has_value(score),
-		has_value(rank),
-		has_value(row.get("round_1_award")),
-		has_value(row.get("round_1_topper")),
-		has_value(row.get("round_1_message")),
-	]):
+	if not any(values.values()):
 		return
 
-	child = doc.append("round_1", {})
-	child.subject = subject
-	# Academic year intentionally kept as-is.
-	child.academic_year = academic_year
+	child = find_row(doc.round_1, "subject", "academic_year", subject, academic_year) if subject else None
+	if not child:
+		# A file with only Round 2 marks must not add a blank Round 1 row.
+		round_1_fields = ("score", "rank", "award", "topper", "message")
+		if has_round_2_data(row) and not any(values[field] for field in round_1_fields):
+			return
+		child = doc.append("round_1", {})
 
-	if has_value(score):
-		child.score = flt(clean_value(score))
-	if has_value(rank):
-		child.rank = cint(flt(clean_value(rank)))
+	if values["score"]:
+		values["score"] = flt(values["score"])
+	if values["rank"]:
+		values["rank"] = cint(flt(values["rank"]))
 
-	child.award = clean_value(row.get("round_1_award"))
-	child.topper = clean_value(row.get("round_1_topper"))
-	child.message = clean_value(row.get("round_1_message"))
+	for field, value in values.items():
+		if value != "" and value is not None:
+			child.set(field, value)
 
 
 # ---------------------------------------------------------------------
 # ROUND 2
 # ---------------------------------------------------------------------
 
-def add_round_2_row(doc, row, subject):
-	score = row.get("round_2_score")
-	rank = row.get("round_2_rank")
-	has_round_2_data = any(
-		has_value(row.get(field))
-		for field in ("round_2_score", "round_2_rank", "round_2_award", "round_2_topper", "round_2_message")
-	)
+ROUND_2_COLUMNS = {
+	"score_2": "round_2_score",
+	"rank_2": "round_2_rank",
+	"award_2": "round_2_award",
+	"topper_2": "round_2_topper",
+	"message_2": "round_2_message",
+}
 
-	# Only subjects the student qualified in (or that already have Round 2 marks) get a Round 2 row.
-	if not subject or not (is_qualified(row) or has_round_2_data):
+
+def has_round_2_data(row):
+	return any(has_value(row.get(column)) for column in ROUND_2_COLUMNS.values())
+
+
+def add_round_2_row(doc, row, subject):
+	"""Update the Round 2 row of this subject and year, or add it."""
+	if not subject:
 		return
 
-	child = doc.append("round_2", {})
+	academic_year = clean_value(row.get("academic_year"))
+	child = find_row(doc.round_2, "subject_2", "academic_year_2", subject, academic_year)
+
+	# Only subjects the student qualified in (or that already have Round 2 marks) get a Round 2 row.
+	if not (is_qualified(row) or has_round_2_data(row)):
+		# A corrected "not qualified" removes the row, unless Round 2 marks were recorded on it.
+		says_no = has_value(row.get("qualified_round_two"))
+		if child and says_no and not any(has_value(child.get(field)) for field in ROUND_2_COLUMNS):
+			doc.remove(child)
+		return
+
+	child = child or doc.append("round_2", {})
 	child.subject_2 = subject
-	# Academic year intentionally kept as-is.
-	child.academic_year_2 = clean_value(row.get("academic_year"))
+	set_if_filled(child, "academic_year_2", academic_year)
 
-	if has_value(score):
-		child.score_2 = clean_value(score)
-	if has_value(rank):
-		child.rank_2 = clean_value(rank)
-
-	child.award_2 = clean_value(row.get("round_2_award"))
-	child.topper_2 = clean_value(row.get("round_2_topper"))
-	child.message_2 = clean_value(row.get("round_2_message"))
+	for field, column in ROUND_2_COLUMNS.items():
+		set_if_filled(child, field, clean_value(row.get(column)))
 
 
 # ---------------------------------------------------------------------
@@ -493,7 +538,8 @@ def get_row_subject(row, cache=None):
 
 
 def has_repeated_subject(subjects):
-	subjects = [subject for subject in subjects if subject]
+	"""`subjects` is a list of (subject, academic year) pairs."""
+	subjects = [pair for pair in subjects if pair[0]]
 	return len(subjects) != len(set(subjects))
 
 
@@ -668,7 +714,7 @@ def download_result_template():
 
     instruction_rows = [
 		["Result Import Template"],
-		[""],
+		["Uploading a roll number again updates only the subjects, years and cells you fill. The rest is kept."],
 		["Column", "Description"],
 
 		[
