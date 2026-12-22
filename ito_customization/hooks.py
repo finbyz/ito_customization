@@ -57,7 +57,7 @@ boot_session = "ito_customization.ito_customization.doc_events.whatsapp_document
 # include js in doctype views
 doctype_js = {
 	"Lead": "public/js/lead.js",
-	"Customer": ["public/js/customer.js", "public/js/customer_bulk_import.js"],
+	"Customer": ["public/js/customer.js", "public/js/customer_bulk_import.js", "public/js/customer_connections.js"],
 	"Sales Partner": "public/js/customer.js",
 	"HD Ticket": "public/js/hd_ticket.js",
 	"Sales Invoice": "public/js/sales_invoice.js",
@@ -273,9 +273,9 @@ override_whitelisted_methods = {
 # each overriding function accepts a `data` argument;
 # generated from the base implementation of the doctype dashboard,
 # along with any modifications made in other Frappe apps
-# override_doctype_dashboards = {
-# 	"Task": "ito_customization.task.get_dashboard_data"
-# }
+override_doctype_dashboards = {
+	"Customer": "ito_customization.ito_customization.override.customer_dashboard.get_data"
+}
 
 # exempt linked doctypes from being automatically cancelled
 #
