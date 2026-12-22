@@ -21,6 +21,7 @@ HEADER_ALIASES = {
 	"email_id": ["email_id", "email"],
 	"qualified_round_two": ["qualified_round_two", "qualified_round_2", "qualified"],
 	"subject_id": ["subject_id", "subject"],
+	"subject_name": ["subject_name"],
 	"academic_year": ["academic_year"],
 	"round_1_score": ["round_1_score"],
 	"round_1_rank": ["round_1_rank"],
@@ -135,8 +136,9 @@ def validate_results(file_url):
 			"rows_without_roll_no": sum(1 for row in rows if not clean_value(row.get("roll_no"))),
 			"ignored_columns": [str(column) for column in columns if column not in HEADER_ALIASES],
 			"missing_columns": [
-				field for field in ("school_code", "student_name", "subject_id") if field not in columns
-			],
+				field for field in ("school_code", "student_name") if field not in columns
+			]
+			+ ([] if {"subject_id", "subject_name"} & set(columns) else ["subject_id / subject_name"]),
 		}
 	)
 	return report
@@ -195,18 +197,18 @@ def check_results(grouped):
 		if class_name and class_name.lower() not in classes:
 			problems.append(_("Could not find Class: {0}").format(class_name))
 
+		subjects = []
 		for row in rows:
 			year = clean_value(row.get("academic_year"))
 			if year and year.lower() not in years:
 				problems.append(_("Could not find School Academic Year: {0}").format(year))
 			try:
-				get_subject_from_excel(row.get("subject_id"), subject_cache)
+				subjects.append(get_row_subject(row, subject_cache))
 			except frappe.ValidationError as e:
 				problems.append(get_error_text(e))
 		frappe.clear_messages()
 
-		subjects = [clean_value(row.get("subject_id")) for row in rows if clean_value(row.get("subject_id"))]
-		if len(subjects) != len(set(subjects)):
+		if has_repeated_subject(subjects):
 			problems.append(_("The same subject appears more than once"))
 
 		if problems:
@@ -361,8 +363,8 @@ def import_student_result(roll_no, rows, subject_cache=None):
 	if not doc.school:
 		frappe.throw(_("School Code is missing"))
 
-	subjects = [clean_value(row.get("subject_id")) for row in rows if clean_value(row.get("subject_id"))]
-	if len(subjects) != len(set(subjects)):
+	subjects = [get_row_subject(row, subject_cache) for row in rows]
+	if has_repeated_subject(subjects):
 		frappe.throw(_("The same subject appears more than once"))
 	doc.student_name = first_value(rows, "student_name")
 	doc.parent_name = first_value(rows, "parent_name")
@@ -374,8 +376,7 @@ def import_student_result(roll_no, rows, subject_cache=None):
 	# Qualification is given per subject: the student qualified if any subject did.
 	doc.qualified = 1 if any(is_qualified(row) for row in rows) else 0
 
-	for row in rows:
-		subject = get_subject_from_excel(row.get("subject_id"), subject_cache)
+	for row, subject in zip(rows, subjects):
 		add_round_1_row(doc, row, subject)
 		add_round_2_row(doc, row, subject)
 
@@ -471,6 +472,30 @@ def add_round_2_row(doc, row, subject):
 # ---------------------------------------------------------------------
 # DYNAMIC SUBJECT MAPPING
 # ---------------------------------------------------------------------
+
+def get_row_subject(row, cache=None):
+	"""The School Subject of a row: from subject_id when filled, else from subject_name."""
+	cache = {} if cache is None else cache
+	subject_id = clean_value(row.get("subject_id"))
+	subject_name = clean_value(row.get("subject_name"))
+
+	if not subject_id:
+		return get_subject_from_excel(subject_name, cache)
+
+	subject = get_subject_from_excel(subject_id, cache)
+	# A short name such as "Maths" is fine next to an id; the full name of another subject is not.
+	named = next((s.name for s in cache["__subjects__"] if s.name.lower() == subject_name.lower()), None)
+	if named and named != subject:
+		frappe.throw(
+			_("Subject id {0} is '{1}' but Subject Name says '{2}'.").format(subject_id, subject, named)
+		)
+	return subject
+
+
+def has_repeated_subject(subjects):
+	subjects = [subject for subject in subjects if subject]
+	return len(subjects) != len(set(subjects))
+
 
 def get_subject_from_excel(excel_subject, cache=None):
 	excel_subject = clean_value(excel_subject)
@@ -595,6 +620,7 @@ def download_result_template():
         "email_id",
         "qualified_round_two",
         "subject_id",
+        "subject_name",
         "academic_year",
         "round_1_score",
         "round_1_rank",
@@ -679,7 +705,11 @@ def download_result_template():
 		],
 		[
 			"subject_id",
-			"Subject name as used in the source data",
+			"Subject number, see the Subjects sheet. Leave empty if you fill subject_name",
+		],
+		[
+			"subject_name",
+			"Subject name, see the Subjects sheet. Used when subject_id is empty",
 		],
 		[
 			"academic_year",
@@ -740,6 +770,26 @@ def download_result_template():
                 column=column_number,
                 value=value,
             )
+
+    # ---------------------------------------------------------
+    # Subject list
+    # ---------------------------------------------------------
+
+    subjects = workbook.create_sheet("Subjects")
+    subjects.append(["subject_id", "subject_name"])
+
+    for subject_id, subject_name in LEGACY_SUBJECT_IDS.items():
+        subjects.append([int(subject_id), subject_name])
+
+    # Little Champ subjects have no number, so they are filled by name.
+    for subject_name in frappe.get_all("School Subject", filters={"little_champ": 1}, pluck="name", order_by="name"):
+        subjects.append(["", subject_name])
+
+    for cell in subjects[1]:
+        cell.font = Font(bold=True)
+
+    subjects.column_dimensions["A"].width = 14
+    subjects.column_dimensions["B"].width = 50
 
     # ---------------------------------------------------------
     # Formatting
