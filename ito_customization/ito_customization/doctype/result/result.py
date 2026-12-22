@@ -62,6 +62,15 @@ class Result(Document):
 
 	def validate(self):
 		self.sync_round_1_values()
+		self.set_academic_year()
+
+	def set_academic_year(self):
+		year = latest_academic_year(
+			[row.academic_year for row in self.round_1 or []]
+			+ [row.academic_year_2 for row in self.round_2 or []]
+		)
+		if year:
+			self.academic_year = year
 
 	def sync_round_1_values(self):
 		"""Keep Round 1 score and topper in the matching Round 2 row."""
@@ -81,6 +90,12 @@ class Result(Document):
 			if round_2_row:
 				round_2_row.round_1_score = round_1_row.score
 				round_2_row.round_1_topper = round_1_row.topper or ""
+
+
+def latest_academic_year(years):
+	"""The most recent of `years`, or None when none of them is filled."""
+	years = [year for year in years if year_key(year) is not None]
+	return max(years, key=year_key) if years else None
 
 
 def find_row(rows, subject_field, year_field, subject, academic_year):

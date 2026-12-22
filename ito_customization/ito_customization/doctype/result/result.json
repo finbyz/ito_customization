@@ -13,6 +13,7 @@
   "column_break_mxlr",
   "roll_no",
   "class",
+  "academic_year",
   "email",
   "mobile",
   "results_section",
@@ -42,6 +43,17 @@
    "label": "Class",
    "options": "Class",
    "in_list_view": 1
+  },
+  {
+   "description": "The latest academic year among the Round 1 and Round 2 rows.",
+   "fieldname": "academic_year",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Academic Year",
+   "options": "School Academic Year",
+   "read_only": 1,
+   "search_index": 1
   },
   {
    "fieldname": "mobile",
@@ -107,7 +119,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-11-26 16:00:00",
+ "modified": "2026-12-22 16:00:00",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "Result",
