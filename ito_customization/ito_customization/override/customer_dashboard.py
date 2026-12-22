@@ -3,6 +3,7 @@ from frappe import _
 from frappe.desk.notifications import get_open_count
 
 EXAM_DETAIL = "Yearly Exam Date"
+TICKET = "HD Ticket"
 
 # ERPNext connections ITO does not use on a school
 HIDDEN = {
@@ -66,6 +67,7 @@ def get_layout():
 			{
 				"Opportunity": _("Enquiries and app leads"),
 				"Quotation": _("Prices offered"),
+				TICKET: _("Helpdesk tickets"),
 				"Issue": _("Problems and questions"),
 			},
 		),
@@ -76,13 +78,14 @@ def get_data(data):
 	"""Rearrange the Customer connections. Used by override_doctype_dashboards."""
 	data.non_standard_fieldnames["Result"] = "school"
 
-	# Has no customer field, the school reaches it through its Exams Summary: get_connection_counts
-	# finds the records. Being an internal link also hides the + button, which could not link it.
-	data.internal_links[EXAM_DETAIL] = "exam_detail"
+	# These do not link to Customer directly, so get_connection_counts finds the records.
+	# Being internal links also hides the + button, which could not link a new record.
+	for doctype in INDIRECT:
+		data.internal_links[doctype] = "indirect"
 	data.method = f"{__name__}.get_connection_counts"
 
 	existing = [item for group in data.transactions for item in group["items"]]
-	existing += [doctype for doctype in ("Result", EXAM_DETAIL) if doctype not in existing]
+	existing += [doctype for doctype in ("Result", *INDIRECT) if doctype not in existing]
 
 	transactions, descriptions = [], {}
 	for label, records in get_layout():
@@ -110,21 +113,52 @@ def make_group(label, items, data):
 	}
 
 
+def get_exam_details(customer):
+	"""Exam Details used in the school's Exams Summary."""
+	used = frappe.get_all(
+		"Exams Summary",
+		filters={"customer": customer, "exam_detail": ["is", "set"]},
+		pluck="exam_detail",
+		distinct=True,
+	)
+	return frappe.get_list(EXAM_DETAIL, filters={"name": ["in", used]}, pluck="name") if used else []
+
+
+def get_tickets(customer):
+	"""Tickets of the school's HD Customer, and tickets with no HD Customer raised by its contacts."""
+	names = []
+	if hd_customers := frappe.get_all("HD Customer", filters={"erpnext_customer": customer}, pluck="name"):
+		names += frappe.get_list(TICKET, filters={"customer": ["in", hd_customers]}, pluck="name")
+
+	contacts = frappe.get_all(
+		"Dynamic Link",
+		filters={"parenttype": "Contact", "link_doctype": "Customer", "link_name": customer},
+		pluck="parent",
+	)
+	if contacts:
+		names += frappe.get_list(
+			TICKET, filters={"customer": ["is", "not set"], "contact": ["in", contacts]}, pluck="name"
+		)
+	return names
+
+
+INDIRECT = {EXAM_DETAIL: get_exam_details, TICKET: get_tickets}
+
+
 @frappe.whitelist(methods=["GET"])
 def get_connection_counts(doctype: str, name: str, items: str | list | None = None):
-	"""Standard connection counts, plus the Exam Details used in this school's Exams Summary."""
+	"""Standard connection counts, plus the records in INDIRECT."""
 	out = get_open_count(doctype, name, items)
 	counts = out.get("count")
-	if doctype != "Customer" or not counts or not frappe.has_permission(EXAM_DETAIL, "read"):
+	if doctype != "Customer" or not counts:
 		return out
 
-	used = frappe.get_all(
-		"Exams Summary", filters={"customer": name, "exam_detail": ["is", "set"]}, pluck="exam_detail", distinct=True
-	)
-	names = frappe.get_list(EXAM_DETAIL, filters={"name": ["in", used]}, pluck="name") if used else []
+	for key in ("internal_links_found", "external_links_found"):
+		counts[key] = [d for d in counts[key] if d["doctype"] not in INDIRECT]
 
-	counts["external_links_found"] = [d for d in counts["external_links_found"] if d["doctype"] != EXAM_DETAIL]
-	counts["internal_links_found"].append(
-		{"doctype": EXAM_DETAIL, "open_count": 0, "count": len(names), "names": names}
-	)
+	for linked, get_names in INDIRECT.items():
+		names = [str(n) for n in get_names(name)] if frappe.has_permission(linked, "read") else []
+		counts["internal_links_found"].append(
+			{"doctype": linked, "open_count": 0, "count": len(names), "names": names}
+		)
 	return out
