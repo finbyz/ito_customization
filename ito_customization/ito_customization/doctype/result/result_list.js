@@ -169,9 +169,9 @@ function render_validation(report) {
         <div class="mt-2">
             <table class="table table-bordered table-sm">
                 <tr><td>${__("Rows in file")}</td><td class="text-right">${report.rows}</td></tr>
-                <tr><td>${__("Students (by roll number)")}</td><td class="text-right">${report.students}</td></tr>
+                <tr><td>${__("Results (roll number and year)")}</td><td class="text-right">${report.students}</td></tr>
                 <tr class="text-success"><td><b>${__("Will be created")}</b></td><td class="text-right"><b>${report.create}</b></td></tr>
-                <tr class="text-info"><td><b>${__("Will be updated (already uploaded)")}</b></td><td class="text-right"><b>${report.update}</b></td></tr>
+                <tr class="text-info"><td><b>${__("Will be updated (same roll number and year)")}</b></td><td class="text-right"><b>${report.update}</b></td></tr>
                 <tr class="text-danger"><td><b>${__("Will not be imported")}</b></td><td class="text-right"><b>${errors.length}</b></td></tr>
             </table>
     `;

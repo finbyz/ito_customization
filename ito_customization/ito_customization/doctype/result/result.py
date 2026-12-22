@@ -1,4 +1,5 @@
 import re
+from collections import Counter
 
 import frappe
 from frappe import _
@@ -118,7 +119,7 @@ def find_row(rows, subject_field, year_field, subject, academic_year):
 def upload_results(file_url):
 	"""Import Result documents from an uploaded CSV/Excel file.
 
-	Rows are grouped by roll number, so the subjects of one student go into one Result.
+	Rows are grouped by roll number and academic year: each pair is one Result.
 	Small files are imported at once; larger ones in a background job that reports back
 	through the `result_import_done` realtime event.
 	"""
@@ -201,21 +202,19 @@ def check_results(grouped):
 	classes = {name.lower() for name in frappe.get_all("Class", pluck="name")}
 	years = {name.lower() for name in frappe.get_all("School Academic Year", pluck="name")}
 
-	existing_rolls = set()
-	for chunk in chunks(list(grouped), 1000):
-		existing_rolls.update(
-			roll.lower() for roll in frappe.get_all("Result", filters={"roll_no": ["in", chunk]}, pluck="roll_no")
-		)
+	existing = get_results_by_roll(sorted({roll_no for roll_no, _year in grouped}))
+	roll_counts = Counter(roll_no for roll_no, _year in grouped)
 
 	subject_cache = {}
 	report = {"create": 0, "update": 0, "errors": [], "warnings": []}
 
-	for roll_no, rows in grouped.items():
+	for (roll_no, year), rows in grouped.items():
+		label = group_label(roll_no, rows, roll_counts)
 		problems = []
 		first_row = rows[0]
 
 		# A student already uploaded keeps the values the file leaves blank.
-		is_new = roll_no.lower() not in existing_rolls
+		is_new = not pick_result(existing.get(roll_no.lower(), []), year)
 
 		if is_new and not first_value(rows, "student_name"):
 			problems.append(_("Student Name is required"))
@@ -246,14 +245,14 @@ def check_results(grouped):
 			problems.append(_("The same subject appears more than once"))
 
 		if problems:
-			report["errors"].append(f"{roll_no}: {'; '.join(dict.fromkeys(problems))}")
+			report["errors"].append(f"{label}: {'; '.join(dict.fromkeys(problems))}")
 			continue
 
 		names = {clean_value(row.get("student_name")).lower() for row in rows} - {""}
 		if len(names) > 1:
 			report["warnings"].append(
 				_("{0}: student name differs between subjects, '{1}' will be used").format(
-					roll_no, first_value(rows, "student_name")
+					label, first_value(rows, "student_name")
 				)
 			)
 
@@ -286,8 +285,9 @@ def import_results(rows, user=None):
 	summary = {"created": 0, "updated": 0, "rows_processed": len(rows), "errors": []}
 	subject_cache = {}
 	total = len(grouped)
+	roll_counts = Counter(roll_no for roll_no, _year in grouped)
 
-	for index, (roll_no, student_rows) in enumerate(grouped.items(), start=1):
+	for index, ((roll_no, _year), student_rows) in enumerate(grouped.items(), start=1):
 		frappe.db.savepoint("result_import")
 		try:
 			created = import_student_result(roll_no, student_rows, subject_cache)
@@ -295,7 +295,8 @@ def import_results(rows, user=None):
 		except Exception as e:
 			frappe.db.rollback(save_point="result_import")
 			frappe.clear_messages()
-			summary["errors"].append(f"{roll_no}: {get_error_text(e)}")
+			label = group_label(roll_no, student_rows, roll_counts)
+			summary["errors"].append(f"{label}: {get_error_text(e)}")
 
 		if user and (index % 500 == 0 or index == total):
 			frappe.publish_realtime(
@@ -363,15 +364,72 @@ def get_column_map(columns):
 # ---------------------------------------------------------------------
 
 def group_results(rows):
-	"""Group all rows belonging to the same student (same roll number)."""
-	grouped = {}
+	"""Group rows by (roll number, starting academic year).
 
+	A row without a year joins the roll number's year when the file has only one for it.
+	"""
+	by_roll = {}
 	for row in rows:
 		roll_no = clean_value(row.get("roll_no"))
 		if roll_no:
-			grouped.setdefault(roll_no, []).append(row)
+			by_roll.setdefault(roll_no, []).append(row)
+
+	grouped = {}
+	for roll_no, roll_rows in by_roll.items():
+		years = {year_key(row.get("academic_year")) for row in roll_rows} - {None}
+		only_year = next(iter(years)) if len(years) == 1 else None
+		for row in roll_rows:
+			year = year_key(row.get("academic_year")) or only_year
+			grouped.setdefault((roll_no, year), []).append(row)
 
 	return grouped
+
+
+def group_label(roll_no, rows, roll_counts):
+	"""The roll number, with the year when the file has this roll number in several years."""
+	year = first_value(rows, "academic_year")
+	return f"{roll_no} ({year})" if roll_counts[roll_no] > 1 and year else roll_no
+
+
+def get_results_by_roll(roll_nos):
+	"""{roll number in lower case: [(Result name, {starting years it holds}), ...]}, newest first."""
+	results = []
+	for chunk in chunks(roll_nos, 1000):
+		results += frappe.get_all(
+			"Result",
+			filters={"roll_no": ["in", chunk]},
+			fields=["name", "roll_no", "academic_year"],
+			order_by="creation desc",
+		)
+
+	years = {result.name: {year_key(result.academic_year)} for result in results}
+	for doctype, field in (("Result Round 1", "academic_year"), ("Result Round 2", "academic_year_2")):
+		for chunk in chunks(list(years), 1000):
+			for row in frappe.get_all(
+				doctype, filters={"parenttype": "Result", "parent": ["in", chunk]}, fields=["parent", field]
+			):
+				years[row.parent].add(year_key(row.get(field)))
+
+	by_roll = {}
+	for result in results:
+		by_roll.setdefault(result.roll_no.lower(), []).append((result.name, years[result.name] - {None}))
+	return by_roll
+
+
+def pick_result(candidates, year):
+	"""The Result of a roll number to update for `year`, or None to create one.
+
+	The Result holding that year, else one with no year at all. A file without a year
+	updates the latest one.
+	"""
+	if not candidates:
+		return None
+	if year is None:
+		return max(candidates, key=lambda result: max(result[1], default=0))[0]
+
+	same_year = [name for name, years in candidates if year in years]
+	without_year = [name for name, years in candidates if not years]
+	return (same_year or without_year or [None])[0]
 
 
 # ---------------------------------------------------------------------
@@ -387,7 +445,8 @@ def import_student_result(roll_no, rows, subject_cache=None):
 	subject_cache = {} if subject_cache is None else subject_cache
 	first_row = rows[0]
 
-	existing_name = frappe.db.exists("Result", {"roll_no": roll_no})
+	year = next((key for key in (year_key(row.get("academic_year")) for row in rows) if key), None)
+	existing_name = pick_result(get_results_by_roll([roll_no]).get(roll_no.lower(), []), year)
 	if existing_name:
 		doc = frappe.get_doc("Result", existing_name)
 	else:
@@ -729,7 +788,7 @@ def download_result_template():
 
     instruction_rows = [
 		["Result Import Template"],
-		["Uploading a roll number again updates only the subjects, years and cells you fill. The rest is kept."],
+		["Uploading a roll number again for the same academic year updates only the subjects and cells you fill. A different year creates a new Result."],
 		["Column", "Description"],
 
 		[
