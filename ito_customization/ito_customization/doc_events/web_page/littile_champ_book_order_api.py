@@ -17,6 +17,12 @@ from ito_customization.ito_customization.book_order_delivery_charge import (
     apply_delivery_charge,
     get_delivery_charge_rate,
 )
+from ito_customization.ito_customization.portal_billing import billing_access
+from ito_customization.ito_customization.round_two import (
+    ROUND_1,
+    ROUND_2,
+    require_submitted_registration,
+)
 
 RAZORPAY_PAGE = 'Little Champ Book Order'
 BOOK_ORDER_PAYMENT_MODE_LABELS = {
@@ -1553,8 +1559,9 @@ def create_quotation_from_books_order(order_data):
     
     
 @frappe.whitelist()
-def create_sales_order_from_books_order(order_data, customer=None):
+def create_sales_order_from_books_order(order_data, customer=None, round_name=None):
     try:
+        round_name = ROUND_2 if round_name == ROUND_2 else ROUND_1
         data = (
             json.loads(order_data)
             if isinstance(order_data, str)
@@ -1585,6 +1592,9 @@ def create_sales_order_from_books_order(order_data, customer=None):
                 "message": "Customer not found",
                 "alert": True
             }
+
+        if round_name == ROUND_2:
+            require_submitted_registration(customer_name)
 
         # -----------------------------------
         # Filter Valid Items
@@ -1652,7 +1662,9 @@ def create_sales_order_from_books_order(order_data, customer=None):
                 {
                     "customer": customer_name,
                     "company": payment_company,
-                    "docstatus": 0
+                    "docstatus": 0,
+                    # A Round 2 order never takes over an open Round 1 order, or the reverse.
+                    "custom_round": ROUND_2 if round_name == ROUND_2 else ["!=", ROUND_2]
                 },
                 "name",
                 order_by="creation desc"
@@ -1676,6 +1688,7 @@ def create_sales_order_from_books_order(order_data, customer=None):
                 sales_order = frappe.new_doc("Sales Order")
 
                 sales_order.customer = customer_name
+                sales_order.custom_round = round_name
                 sales_order.company = payment_company
                 sales_order.currency = frappe.db.get_value("Customer",customer_name,"default_currency")
                 formatted_date = getdate(today()).strftime("%d-%m-%Y")
@@ -1795,10 +1808,13 @@ def submit_little_champ_books_order(
                 frappe.throw(_("The Sales Order has no book items. Please create the order again."))
             delivery_charge_rate = get_delivery_charge_rate(customer, sales_order_doc.company)
 
-        invoice = _get_or_create_draft_lc_books_invoice(
-            sales_order_doc, payment_mode, payment_details,
-            delivery_charge_rate,
-        )
+        with billing_access(
+            customer, sales_order_doc.company, [row.item_code for row in sales_order_doc.items]
+        ):
+            invoice = _get_or_create_draft_lc_books_invoice(
+                sales_order_doc, payment_mode, payment_details,
+                delivery_charge_rate,
+            )
         return {"success": True, "sales_order": sales_order_doc.name, "sales_invoice": invoice.name}
     finally:
         frappe.flags.ignore_permissions = original_ignore_permissions
@@ -2685,22 +2701,22 @@ def confirm_little_champ_books_order_payment(
 
 
 @frappe.whitelist()
-def get_little_champ_books_order_payment_status(sales_order=None):
+def get_little_champ_books_order_payment_status(sales_order=None, round_name=None):
     if not sales_order:
         session_customer = frappe.db.get_value('Portal User', {'user': frappe.session.user}, 'parent')
         if not session_customer:
             return {"paid": False}
         
         # Find latest Sales Order for this customer
-        sales_order_doc = frappe.db.sql(
-            """
-            select so.name
-            from `tabSales Order` so
-            where so.customer = %s
-            order by so.creation desc limit 1
-            """,
-            session_customer,
-            as_dict=True
+        sales_order_doc = frappe.get_all(
+            "Sales Order",
+            filters={
+                "customer": session_customer,
+                "custom_round": ROUND_2 if round_name == ROUND_2 else ["!=", ROUND_2],
+            },
+            fields=["name"],
+            order_by="creation desc",
+            limit=1,
         )
         if not sales_order_doc:
             return {"paid": False}

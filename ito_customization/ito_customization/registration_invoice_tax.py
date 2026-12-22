@@ -24,7 +24,7 @@ PAYMENT_MODES = {
 def keep_registration_invoice_tax_free(doc, method=None):
     if doc.custom_payment_mode not in PAYMENT_MODES:
         return
-    if not any(
+    if not doc.get("custom_round_2_registration") and not any(
         frappe.db.get_value("Item", row.item_code, "custom_form_name") in REGISTRATION_FORMS
         for row in doc.items
         if row.item_code

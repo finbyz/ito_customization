@@ -1195,7 +1195,7 @@ def get_customer_from_session_user():
 	# Study Material Order
 	books_selection = []
 	books_order_submitted = False
-	bs_name = frappe.db.get_value("Study Material Order", {"customer": customer.name})
+	bs_name = frappe.db.get_value("Study Material Order", {"customer": customer.name, "round": ["!=", "Round 2"]})
 	if bs_name:
 		bs_doc = frappe.get_doc("Study Material Order", bs_name)
 		books_order_submitted = bool(bs_doc.is_submitted)

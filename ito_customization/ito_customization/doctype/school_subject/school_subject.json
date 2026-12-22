@@ -9,6 +9,11 @@
  "field_order": [
   "abbr",
   "little_champ",
+  "hall_ticket_section",
+  "hall_ticket_code",
+  "hall_ticket_name",
+  "column_break_hall_ticket",
+  "hall_ticket_color",
   "section_break_rfzu",
   "practice_workbook_110",
   "student_guide_220",
@@ -25,6 +30,36 @@
    "in_list_view": 1,
    "label": "Little Champ",
    "in_standard_filter": 1
+  },
+  {
+   "depends_on": "eval:!doc.little_champ",
+   "description": "How this exam looks on the ITO hall ticket. Blank fields are filled in automatically.",
+   "fieldname": "hall_ticket_section",
+   "fieldtype": "Section Break",
+   "label": "Hall Ticket"
+  },
+  {
+   "description": "Short code on the ticket, such as ASO. Uses Abbr when blank.",
+   "fieldname": "hall_ticket_code",
+   "fieldtype": "Data",
+   "label": "Code on Ticket",
+   "length": 12
+  },
+  {
+   "description": "Uses the subject's own name when blank.",
+   "fieldname": "hall_ticket_name",
+   "fieldtype": "Data",
+   "label": "Name on Ticket"
+  },
+  {
+   "fieldname": "column_break_hall_ticket",
+   "fieldtype": "Column Break"
+  },
+  {
+   "description": "Colour behind the code.",
+   "fieldname": "hall_ticket_color",
+   "fieldtype": "Color",
+   "label": "Colour on Ticket"
   },
   {
    "depends_on": "eval:doc.little_champ == 0",
@@ -77,7 +112,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-11-26 16:00:00",
+ "modified": "2026-12-22 18:00:00",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "School Subject",

@@ -1,0 +1,43 @@
+{
+ "actions": [],
+ "creation": "2026-12-22 18:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "subject",
+  "exam_date"
+ ],
+ "fields": [
+  {
+   "fieldname": "subject",
+   "fieldtype": "Link",
+   "label": "Subject",
+   "options": "School Subject",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 5
+  },
+  {
+   "fieldname": "exam_date",
+   "fieldtype": "Date",
+   "label": "Round 2 Exam Date",
+   "in_list_view": 1,
+   "columns": 3,
+   "description": "Printed on the Round 2 hall ticket"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-22 18:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "ITO Customization",
+ "name": "Round 2 Subject",
+ "owner": "Administrator",
+ "permissions": [],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "istable": 1,
+ "editable_grid": 1
+}

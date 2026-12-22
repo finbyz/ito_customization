@@ -587,7 +587,7 @@ def _submit_pending_draft_invoice(customer):
 
 	draft_name = frappe.db.get_value(
 		"Sales Invoice",
-		{"customer": customer, "docstatus": 0},
+		{"customer": customer, "docstatus": 0, "custom_round": ["!=", "Round 2"]},
 		"name",
 		order_by="creation desc"
 	)
@@ -635,7 +635,7 @@ def create_payment_entry_for_student_portal_registration(doc, exam_count):
                     company = companies[0].name
 
             # 1. Sales Invoice — reuse a pending draft for this customer if one already exists
-            draft_name = frappe.db.get_value("Sales Invoice", {"customer": customer, "company": company, "docstatus": 0}, "name", order_by="creation desc")
+            draft_name = frappe.db.get_value("Sales Invoice", {"customer": customer, "company": company, "docstatus": 0, "custom_round": ["!=", "Round 2"]}, "name", order_by="creation desc")
             if draft_name:
                 si = frappe.get_doc("Sales Invoice", draft_name)
                 si.flags.ignore_permissions = True
@@ -645,7 +645,7 @@ def create_payment_entry_for_student_portal_registration(doc, exam_count):
                 si.calculate_taxes_and_totals()
                 si.save(ignore_permissions=True)
             else:
-                submitted_name = frappe.db.get_value("Sales Invoice", {"customer": customer, "company": company, "docstatus": 1}, "name", order_by="creation desc")
+                submitted_name = frappe.db.get_value("Sales Invoice", {"customer": customer, "company": company, "docstatus": 1, "custom_round": ["!=", "Round 2"]}, "name", order_by="creation desc")
                 if submitted_name and flt(frappe.db.get_value("Sales Invoice", submitted_name, "outstanding_amount")) > 0:
                     si = frappe.get_doc("Sales Invoice", submitted_name)
                 else:
@@ -812,7 +812,7 @@ def initiate_student_portal_registration_payment(registration_payload, exam_coun
 			amount = flt(exam_count * rate)
 
 			# 1. Sales Invoice — reuse a draft invoice for this customer if one already exists
-			draft_name = frappe.db.get_value("Sales Invoice", {"customer": customer, "company": company, "docstatus": 0}, "name", order_by="creation desc")
+			draft_name = frappe.db.get_value("Sales Invoice", {"customer": customer, "company": company, "docstatus": 0, "custom_round": ["!=", "Round 2"]}, "name", order_by="creation desc")
 			si = None
 			if draft_name:
 				si = frappe.get_doc("Sales Invoice", draft_name)
@@ -824,7 +824,7 @@ def initiate_student_portal_registration_payment(registration_payload, exam_coun
 				si.calculate_taxes_and_totals()
 				si.save(ignore_permissions=True)
 			else:
-				submitted_name = frappe.db.get_value("Sales Invoice", {"customer": customer, "company": company, "docstatus": 1}, "name", order_by="creation desc")
+				submitted_name = frappe.db.get_value("Sales Invoice", {"customer": customer, "company": company, "docstatus": 1, "custom_round": ["!=", "Round 2"]}, "name", order_by="creation desc")
 				if submitted_name:
 					sub_doc = frappe.get_doc("Sales Invoice", submitted_name)
 					if abs(flt(sub_doc.grand_total) - amount) <= 0.01 and flt(sub_doc.outstanding_amount) > 0:
@@ -1417,7 +1417,7 @@ def initiate_student_portal_book_order_payment(customer, grand_total, total_qty=
 				})
 
 			# 2. Create or Update Draft Sales Order (SO)
-			draft_so_name = frappe.db.get_value("Sales Order", {"customer": customer, "company": company, "docstatus": 0}, "name", order_by="creation desc")
+			draft_so_name = frappe.db.get_value("Sales Order", {"customer": customer, "company": company, "docstatus": 0, "custom_round": ["!=", "Round 2"]}, "name", order_by="creation desc")
 			if draft_so_name:
 				so = frappe.get_doc("Sales Order", draft_so_name)
 				so.flags.ignore_permissions = True
@@ -1450,7 +1450,7 @@ def initiate_student_portal_book_order_payment(customer, grand_total, total_qty=
 				invoice_item["sales_order"] = so.name
 				invoice_item["so_detail"] = sales_order_item.name
 
-			draft_si_name = frappe.db.get_value("Sales Invoice", {"customer": customer, "company": company, "docstatus": 0}, "name", order_by="creation desc")
+			draft_si_name = frappe.db.get_value("Sales Invoice", {"customer": customer, "company": company, "docstatus": 0, "custom_round": ["!=", "Round 2"]}, "name", order_by="creation desc")
 			if draft_si_name:
 				si = frappe.get_doc("Sales Invoice", draft_si_name)
 				si.flags.ignore_permissions = True
@@ -1669,7 +1669,7 @@ def save_student_portal_book_order(data):
 			doc.save(ignore_permissions=True)
 
 		# 2. ALSO Update or Create Study Material Order Doc for Customer in ERPNext backend
-		bs_name = frappe.db.get_value("Study Material Order", {"customer": customer, "is_submitted": 0}) or frappe.db.get_value("Study Material Order", {"customer": customer})
+		bs_name = frappe.db.get_value("Study Material Order", {"round": ["!=", "Round 2"], "customer": customer, "is_submitted": 0}) or frappe.db.get_value("Study Material Order", {"round": ["!=", "Round 2"], "customer": customer})
 		if bs_name:
 			bs_doc = frappe.get_doc("Study Material Order", bs_name)
 		else:

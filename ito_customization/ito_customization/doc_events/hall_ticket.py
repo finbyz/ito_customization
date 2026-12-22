@@ -366,17 +366,6 @@ def download_hall_tickets(names=None, selected_class=None):
 
     names_list = list(names) if names is not None else []
 
-    # Cache each print format's HTML so we only fetch it once.
-    template_cache = {}
-
-    def _get_template(fmt):
-        if fmt not in template_cache:
-            html = frappe.db.get_value("Print Format", fmt, "html")
-            if not html:
-                frappe.throw(_("Print Format {0} not found.").format(fmt))
-            template_cache[fmt] = html
-        return template_cache[fmt]
-
     # Fetch and validate student documents
     docs = []
     for name in names_list:
@@ -396,20 +385,38 @@ def download_hall_tickets(names=None, selected_class=None):
 
     docs.sort(key=_sort_key)
 
-    total = len(docs)
-
     # Split into format groups, preserving the sorted order within each.
     grouped = {DEFAULT_FORMAT: [], LITTLE_CHAMP_FORMAT: [], CHITRAKALA_FORMAT: [], WOF_FORMAT: []}
     for doc in docs:
         grouped[_resolve_format(doc)].append(doc)
 
+    render_tickets(grouped)
+
+
+def render_tickets(grouped, label=None, filename="hall-tickets.pdf"):
+    """Return one PDF of the tickets in `grouped`: {print format: [students]}.
+
+    `label` is printed before the page number, to tell Round 2 tickets apart.
+    """
+    # Cache each print format's HTML so we only fetch it once.
+    template_cache = {}
+
+    def _get_template(fmt):
+        if fmt not in template_cache:
+            html = frappe.db.get_value("Print Format", fmt, "html")
+            if not html:
+                frappe.throw(_("Print Format {0} not found.").format(fmt))
+            template_cache[fmt] = html
+        return template_cache[fmt]
+
+    total = sum(len(docs) for docs in grouped.values())
     printed_so_far = 0
     all_page_blocks = []
 
     # ITO tickets first, then Little Champ, Chitrakala and WOF - change this
     # tuple's order to print them in another order.
     for fmt in (DEFAULT_FORMAT, LITTLE_CHAMP_FORMAT, CHITRAKALA_FORMAT, WOF_FORMAT):
-        fmt_docs = grouped[fmt]
+        fmt_docs = grouped.get(fmt)
         if not fmt_docs:
             continue
 
@@ -419,13 +426,14 @@ def download_hall_tickets(names=None, selected_class=None):
         card_htmls = []
         for doc in fmt_docs:
             printed_so_far += 1
+            page_label = _("Page {0} of {1}").format(printed_so_far, total)
             card_htmls.append(
                 frappe.render_template(
                     template,
                     {
                         "doc": doc,
                         "frappe": frappe,
-                        "page_label": _("Page {0} of {1}").format(printed_so_far, total),
+                        "page_label": f"{label}  |  {page_label}" if label else page_label,
                     },
                 )
             )
@@ -475,6 +483,6 @@ def download_hall_tickets(names=None, selected_class=None):
     except Exception:
         pdf_content = get_pdf(html, options=pdf_options)
 
-    frappe.local.response.filename = "hall-tickets.pdf"
+    frappe.local.response.filename = filename
     frappe.local.response.filecontent = pdf_content
     frappe.local.response.type = "pdf"

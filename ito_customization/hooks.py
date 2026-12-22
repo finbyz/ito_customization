@@ -165,6 +165,13 @@ doc_events = {
     "Sales Invoice": {
         "before_validate": "ito_customization.ito_customization.registration_invoice_tax.keep_registration_invoice_tax_free",
         "validate": "ito_customization.ito_customization.registration_invoice_tax.keep_registration_invoice_tax_free",
+        "on_submit": "ito_customization.ito_customization.round_two.on_invoice_change",
+        "on_cancel": "ito_customization.ito_customization.round_two.on_invoice_change",
+        "after_delete": "ito_customization.ito_customization.round_two.on_invoice_change",
+    },
+    "Payment Entry": {
+        "on_submit": "ito_customization.ito_customization.round_two.on_payment_change",
+        "on_cancel": "ito_customization.ito_customization.round_two.on_payment_change",
     },
     "Lead": {
         "on_update": "ito_customization.ito_customization.doc_events.lead.on_update",

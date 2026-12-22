@@ -5,6 +5,13 @@ import secrets
 from frappe.utils import getdate, nowdate, add_days, today
 from frappe.utils import cint
 
+from ito_customization.ito_customization.round_two import (
+    ROUND_1,
+    ROUND_2,
+    get_subjects,
+    require_submitted_registration,
+)
+
 def ensure_subject_exists(subject_name):
     """Create a School Subject if it doesn't exist"""
     if not frappe.db.exists("School Subject", subject_name):
@@ -102,9 +109,14 @@ def save_books_order(registration_data):
 
             books_selection = data.get("books_selection", [])
             is_submitted = bool(data.get("submitted", False))
+            round_name = ROUND_2 if data.get("round") == ROUND_2 else ROUND_1
+            if round_name == ROUND_2:
+                require_submitted_registration(customer)
 
             if books_selection:
-                create_or_update_books_selection(customer, books_selection, is_submitted=is_submitted)
+                create_or_update_books_selection(
+                    customer, books_selection, is_submitted=is_submitted, round_name=round_name
+                )
 
             # NO explicit commit - let Frappe handle it
             return {
@@ -133,13 +145,15 @@ def save_books_order(registration_data):
 def create_or_update_books_selection(
     customer_name,
     books_selection,
-    is_submitted=False
+    is_submitted=False,
+    round_name=ROUND_1
 ):
     books_name = frappe.db.get_value(
         "Study Material Order",
         {
             "customer": customer_name,
-            "is_submitted": 0
+            "is_submitted": 0,
+            "round": ROUND_2 if round_name == ROUND_2 else ["!=", ROUND_2]
         }
     )
 
@@ -149,6 +163,7 @@ def create_or_update_books_selection(
     else:
         books_doc = frappe.new_doc("Study Material Order")
         books_doc.customer = customer_name
+        books_doc.round = round_name
         books_doc.order_date = frappe.utils.nowdate()
 
     for row in books_selection:
@@ -209,8 +224,7 @@ def create_or_update_customer_books_order(school_info):
     else:
         customer = frappe.new_doc("Customer")
         customer.customer_name = school_name
-
-    customer.customer_type = "Company"
+        customer.customer_type = "Company"
 
     # Existing ITO School Code
     if hasattr(customer, "custom_ito_school_code"):
@@ -529,9 +543,12 @@ def create_or_update_olympiad_coordinator(
 
 
 @frappe.whitelist()
-def get_books_order_subjects():
+def get_books_order_subjects(round_name=None):
     if frappe.session.user == "Guest":
         return []
+
+    if round_name == ROUND_2:
+        return get_book_items([subject["name"] for subject in get_subjects()])
 
     customer_name = frappe.db.get_value(
         "Portal User",
@@ -567,21 +584,26 @@ def get_books_order_subjects():
         es_doc.exam_detail
     )
 
+    return get_book_items([row.subject for row in yearly_exam.target_dates])
+
+
+def get_book_items(subjects):
+    """The books of each subject with their class, item and price."""
     subjects_data = []
 
-    for row in yearly_exam.target_dates:
-        if not row.subject:
+    for subject in subjects:
+        if not subject:
             continue
 
         if not frappe.db.exists(
             "School Subject",
-            row.subject
+            subject
         ):
             continue
 
         subject_doc = frappe.get_doc(
             "School Subject",
-            row.subject
+            subject
         )
 
         subjects_data.append({

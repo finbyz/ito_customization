@@ -1,0 +1,138 @@
+{
+ "actions": [],
+ "creation": "2026-12-22 18:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "enabled",
+  "academic_year",
+  "column_break_1",
+  "fee_item",
+  "free_subject_every",
+  "dates_section",
+  "registration_opens_on",
+  "application_deadline",
+  "column_break_2",
+  "review_window_deadline",
+  "subjects_section",
+  "subjects",
+  "books_section",
+  "apply_book_rule"
+ ],
+ "fields": [
+  {
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Open Round 2 Registration",
+   "default": "0",
+   "description": "Schools with qualified students see Round 2 Registration in the portal once this is ticked. Tick it after the Round 1 results are uploaded."
+  },
+  {
+   "fieldname": "academic_year",
+   "fieldtype": "Link",
+   "label": "Academic Year",
+   "options": "School Academic Year",
+   "mandatory_depends_on": "eval:doc.enabled"
+  },
+  {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "fee_item",
+   "fieldtype": "Link",
+   "label": "Round 2 Fee Item",
+   "options": "Item",
+   "mandatory_depends_on": "eval:doc.enabled",
+   "description": "An Item used only for Round 2, with its price in Standard Selling. Do not use the Round 1 registration item."
+  },
+  {
+   "fieldname": "free_subject_every",
+   "fieldtype": "Int",
+   "label": "One Subject Free in Every",
+   "default": "0",
+   "non_negative": 1,
+   "description": "0 means no free subjects. 4 gives the Round 1 rule: one subject in every four is free for a student."
+  },
+  {
+   "fieldname": "dates_section",
+   "fieldtype": "Section Break",
+   "label": "Dates for All Schools",
+   "description": "A school can have its own dates: fill the Round 2 fields on its Customer record."
+  },
+  {
+   "fieldname": "registration_opens_on",
+   "fieldtype": "Date",
+   "label": "Registration Opens On",
+   "description": "Leave empty to open as soon as Round 2 is ticked open"
+  },
+  {
+   "fieldname": "application_deadline",
+   "fieldtype": "Date",
+   "label": "Application Deadline",
+   "mandatory_depends_on": "eval:doc.enabled"
+  },
+  {
+   "fieldname": "column_break_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "review_window_deadline",
+   "fieldtype": "Date",
+   "label": "Review Window Deadline",
+   "description": "After the deadline, schools can still correct contact details and student names until this day"
+  },
+  {
+   "fieldname": "subjects_section",
+   "fieldtype": "Section Break",
+   "label": "Subjects and Exam Dates",
+   "description": "Only these subjects can be taken in Round 2."
+  },
+  {
+   "fieldname": "subjects",
+   "fieldtype": "Table",
+   "label": "Subjects",
+   "options": "Round 2 Subject",
+   "mandatory_depends_on": "eval:doc.enabled"
+  },
+  {
+   "fieldname": "books_section",
+   "fieldtype": "Section Break",
+   "label": "Books"
+  },
+  {
+   "fieldname": "apply_book_rule",
+   "fieldtype": "Check",
+   "label": "Require Books Worth 60% of the Round 2 Fee before Delivery",
+   "default": "0",
+   "description": "Off: Round 2 Delivery Notes are not checked. Round 1 is checked as before."
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-22 18:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "ITO Customization",
+ "name": "Round 2 Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "share": 1,
+   "write": 1,
+   "role": "System Manager"
+  }
+ ],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "issingle": 1,
+ "track_changes": 1
+}

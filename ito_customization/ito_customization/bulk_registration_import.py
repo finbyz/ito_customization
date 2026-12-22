@@ -1291,7 +1291,7 @@ def _update_exams_summary(customer: str, clean, ctx) -> None:
 
 
 def _open_books_selection(customer):
-	return frappe.db.get_value("Study Material Order", {"customer": customer, "is_submitted": 0})
+	return frappe.db.get_value("Study Material Order", {"customer": customer, "is_submitted": 0, "round": ["!=", "Round 2"]})
 
 
 def _update_books_selection(customer, clean, ctx) -> None:

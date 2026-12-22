@@ -1,6 +1,8 @@
 import frappe
 from frappe import _
-from frappe.utils import flt
+from frappe.utils import cint, flt
+
+from ito_customization.ito_customization.round_two import ROUND_1, ROUND_2, SETTINGS
 
 REQUIRED_BOOK_PERCENT = 60
 
@@ -9,11 +11,16 @@ def validate(doc, method=None):
     validate_book_order_requirement(doc)
 
 
-def get_customer_totals(customer):
-    """Return registration amount and book order amount for a customer."""
+def in_round(round_name):
+    """Filter for one round. Records made before rounds existed have no round and are Round 1."""
+    return ROUND_2 if round_name == ROUND_2 else ["!=", ROUND_2]
+
+
+def get_customer_totals(customer, round_name=ROUND_1):
+    """Return registration amount and book order amount of one round for a customer."""
     invoices = frappe.get_all(
         "Sales Invoice",
-        filters={"customer": customer, "docstatus": 1},
+        filters={"customer": customer, "docstatus": 1, "custom_round": in_round(round_name)},
         pluck="name",
     )
 
@@ -42,7 +49,7 @@ def get_customer_totals(customer):
 
     orders = frappe.get_all(
         "Sales Order",
-        filters={"customer": customer, "docstatus": 1},
+        filters={"customer": customer, "docstatus": 1, "custom_round": in_round(round_name)},
         pluck="name",
     )
     if not orders:
@@ -63,11 +70,24 @@ def get_customer_totals(customer):
     return registration_amount, book_order_amount
 
 
+def get_delivery_round(doc):
+    """Round 2 when every Sales Order being delivered is a Round 2 order, else Round 1."""
+    orders = {row.against_sales_order for row in doc.items if row.against_sales_order}
+    if not orders:
+        return ROUND_1
+    rounds = set(frappe.get_all("Sales Order", filters={"name": ["in", list(orders)]}, pluck="custom_round"))
+    return ROUND_2 if rounds == {ROUND_2} else ROUND_1
+
+
 def validate_book_order_requirement(doc):
     if not doc.customer:
         return
 
-    registration_amount, book_order_amount = get_customer_totals(doc.customer)
+    round_name = get_delivery_round(doc)
+    if round_name == ROUND_2 and not cint(frappe.get_cached_doc(SETTINGS).apply_book_rule):
+        return
+
+    registration_amount, book_order_amount = get_customer_totals(doc.customer, round_name)
 
     # No registration amount means there is nothing to validate.
     if registration_amount <= 0:

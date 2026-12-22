@@ -19,3 +19,4 @@ ito_customization.patches.fix_lc_class_case
 ito_customization.patches.keep_latest_output_pdf
 ito_customization.patches.explain_whatsapp_meta_blocks
 ito_customization.patches.set_result_academic_year
+ito_customization.patches.set_hall_ticket_subjects

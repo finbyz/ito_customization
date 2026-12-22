@@ -26,6 +26,7 @@ def get_layout():
 			_("Registration"),
 			{
 				"Exams Summary": _("Student count per exam"),
+				"Round 2 Registration": _("Students going to Round 2"),
 				"Teacher": _("Teachers and coordinators"),
 				"Teacher Entry": _("WOF teacher entries"),
 				"Competition Entry Matrix": _("WOF entries by group"),
@@ -85,7 +86,7 @@ def get_data(data):
 	data.method = f"{__name__}.get_connection_counts"
 
 	existing = [item for group in data.transactions for item in group["items"]]
-	existing += [doctype for doctype in ("Result", *INDIRECT) if doctype not in existing]
+	existing += [doctype for doctype in ("Result", "Round 2 Registration", *INDIRECT) if doctype not in existing]
 
 	transactions, descriptions = [], {}
 	for label, records in get_layout():
