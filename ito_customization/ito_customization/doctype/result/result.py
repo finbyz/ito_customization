@@ -74,7 +74,10 @@ class Result(Document):
 			self.academic_year = year
 
 	def sync_round_1_values(self):
-		"""Keep Round 1 score and topper in the matching Round 2 row."""
+		"""Copy Round 1 score and topper into Round 2 rows that already exist.
+
+		Rows are never added here: the upload adds them with Round 2 marks, or the user does.
+		"""
 		for round_1_row in self.round_1 or []:
 			if not round_1_row.subject:
 				continue
@@ -82,12 +85,6 @@ class Result(Document):
 			round_2_row = find_row(
 				self.round_2, "subject_2", "academic_year_2", round_1_row.subject, round_1_row.academic_year
 			)
-			# The importer knows per subject who qualified, so it adds the Round 2 rows itself.
-			if not round_2_row and self.qualified and not self.flags.from_result_import:
-				round_2_row = self.append(
-					"round_2", {"subject_2": round_1_row.subject, "academic_year_2": round_1_row.academic_year}
-				)
-
 			if round_2_row:
 				round_2_row.round_1_score = round_1_row.score
 				round_2_row.round_1_topper = round_1_row.topper or ""
@@ -479,9 +476,8 @@ def import_student_result(roll_no, rows, subject_cache=None):
 	if any(is_qualified(row) for row in rows):
 		doc.qualified = 1
 	elif any(has_value(row.get("qualified_round_two")) for row in rows):
-		doc.qualified = 1 if doc.round_2 else 0
+		doc.qualified = 1 if doc.round_2 or any(r.qualified_round_two for r in doc.round_1) else 0
 
-	doc.flags.from_result_import = True
 	doc.save(ignore_permissions=True)
 	return not existing_name
 
@@ -523,6 +519,7 @@ def add_round_1_row(doc, row, subject):
 		"award": clean_value(row.get("round_1_award")),
 		"topper": clean_value(row.get("round_1_topper")),
 		"message": clean_value(row.get("round_1_message")),
+		"qualified_round_two": cint(is_qualified(row)) if has_value(row.get("qualified_round_two")) else "",
 	}
 
 	# Don't create an empty Round 1 row.
@@ -572,8 +569,8 @@ def add_round_2_row(doc, row, subject):
 	academic_year = clean_value(row.get("academic_year"))
 	child = find_row(doc.round_2, "subject_2", "academic_year_2", subject, academic_year)
 
-	# Only subjects the student qualified in (or that already have Round 2 marks) get a Round 2 row.
-	if not (is_qualified(row) or has_round_2_data(row)):
+	# A Round 2 row is a Round 2 result. Qualifying alone is recorded on the Round 1 row.
+	if not has_round_2_data(row):
 		# A corrected "not qualified" removes the row, unless Round 2 marks were recorded on it.
 		says_no = has_value(row.get("qualified_round_two"))
 		if child and says_no and not any(has_value(child.get(field)) for field in ROUND_2_COLUMNS):

@@ -15,6 +15,7 @@
   "rank",
   "award",
   "topper",
+  "qualified_round_two",
   "message"
  ],
  "fields": [
@@ -61,7 +62,7 @@
    "label": "Rank"
   },
   {
-   "columns": 4,
+   "columns": 3,
    "fieldname": "award",
    "fieldtype": "Data",
    "in_list_view": 1,
@@ -75,6 +76,15 @@
    "label": "Topper"
   },
   {
+   "columns": 1,
+   "default": "0",
+   "description": "Qualified for Round Two in this subject. If no subject is ticked, all Round 1 subjects of a qualified student count.",
+   "fieldname": "qualified_round_two",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Qualified"
+  },
+  {
    "fieldname": "message",
    "fieldtype": "Small Text",
    "label": "Message"
@@ -85,7 +95,7 @@
  "is_submittable": 1,
  "istable": 1,
  "links": [],
- "modified": "2026-09-28 10:57:05.130728",
+ "modified": "2026-12-23 16:00:00.000000",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "Result Round 1",

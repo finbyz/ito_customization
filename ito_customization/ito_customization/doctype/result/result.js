@@ -2,11 +2,13 @@
 // For license information, please see license.txt
 
 function sync_round_1_values(frm, source_row) {
-    if (!source_row.subject || !frm.doc.qualified) return;
+    if (!source_row.subject) return;
 
+    // Only update a Round 2 row that exists, the user or the upload decides which subjects it has.
     const target_row = (frm.doc.round_2 || []).find(
         (row) => row.subject_2 === source_row.subject
-    ) || frm.add_child("round_2", { subject_2: source_row.subject });
+    );
+    if (!target_row) return;
 
     target_row.round_1_score = source_row.score ?? "";
     target_row.round_1_topper = source_row.topper || "";
