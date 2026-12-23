@@ -88,7 +88,7 @@
    "fieldtype": "Attach",
    "label": "Import File",
    "reqd": 1,
-   "description": "The registration sheet (.xlsx), in the same layout as the downloaded template."
+   "description": "The registration sheet (.xlsx), in the same layout as the downloaded template, or the Chitrakala register (.xlsb or .xlsx, sheet WOF-CHITRAKALA)."
   },
   {
    "fieldname": "section_summary",
@@ -146,7 +146,7 @@
   }
  ],
  "links": [],
- "modified": "2026-12-11 12:00:00",
+ "modified": "2026-12-23 12:00:00",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "ITO Bulk Import",

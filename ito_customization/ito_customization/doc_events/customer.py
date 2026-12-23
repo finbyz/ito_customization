@@ -228,6 +228,11 @@ def sync_school_code(doc, method):
     match = re.match(r"^([A-Za-z]+)\d+$", doc.name)
     current_prefix = match.group(1) if match else None
 
+    # Chitrakala (CKMP0001) and WOF (WFBR0001) codes have the program before the state code: keep it.
+    program = re.match(r"(CK|WF)[A-Z]{2,}$", current_prefix or "")
+    if program:
+        prefix = program.group(1) + prefix
+
     if current_prefix == prefix:
         return  # ID already matches current state/category — nothing to do
 

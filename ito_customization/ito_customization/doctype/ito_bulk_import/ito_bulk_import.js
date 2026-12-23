@@ -239,7 +239,7 @@ const ito_import = {
 
 		const by_subject = {};
 		(p.exams || []).forEach((e) => {
-			(by_subject[e.subject] = by_subject[e.subject] || []).push(`${__("Class")} ${e.class}: ${e.no_of_students}`);
+			(by_subject[e.subject] = by_subject[e.subject] || []).push(`${/^Group /.test(e.class) ? e.class : `${__("Class")} ${e.class}`}: ${e.no_of_students}`);
 		});
 		const exams = Object.keys(by_subject).length
 			? Object.entries(by_subject).map(([s, list]) => `<div><b>${esc(s)}</b>: ${esc(list.join(", "))}</div>`).join("")

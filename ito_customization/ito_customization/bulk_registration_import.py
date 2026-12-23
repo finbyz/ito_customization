@@ -12,6 +12,19 @@ checks and log are the same; only these differ (see ctx.is_lc):
 - the Exams Summary is the school's Little Champ one (is_little_champ, rows "Little Champ"),
 - billing uses the Little Champ registration fee.
 
+WOF and Chitrakala schools come in the ITO sheet: 1 in the WOF or CHITRAKALA column (a school can have
+both) ticks the Customer and saves the row the way the portal form of that program does:
+- WOF: the exam counts go to the school's WOF Exams Summary (is_wof) and the WOF Olympiad fee is billed
+  instead of the ITO one,
+- Chitrakala: the CHITRAKALA ENTRIES columns (competition, Group A to E) go to the Competition Entry
+  Matrix and the school's Exams Summary (rows "WOF Registration"), and the Chitrakala fee is billed,
+  less the retention of the school.
+An empty cell keeps the tick the Customer already has. A school code that starts with CK (Chitrakala) or
+WF (WOF) marks the school too.
+
+The office's own Chitrakala register is read as well (sheet WOF-CHITRAKALA, .xlsb or .xlsx): two header
+rows, its own column names, and competitions with their groups. See _register_columns.
+
 One sheet row is one school. A row creates or updates:
 - the Customer (matched by school code), its Address,
 - the Principal contact and the staff as Teachers on the school,
@@ -56,6 +69,8 @@ from frappe import _
 from dateutil import parser as date_parser
 from frappe.utils import add_days, cint, flt, get_datetime, getdate, now_datetime, strip_html, validate_email_address
 
+from ito_customization.ito_customization.chitrakala_student_list import GROUPS, is_colouring
+from ito_customization.ito_customization.doc_events.chitrakala_hall_ticket import competition_key
 from ito_customization.ito_customization.doc_events.customer import LC_CUSTOMER_TYPE, STATE_NAME_TO_CODE
 from ito_customization.ito_customization.school_student_list import LC_CLASSES
 
@@ -63,6 +78,13 @@ CLASSES = [str(n) for n in range(1, 13)]
 LC_PREFIX = "LC"  # Little Champ school codes: LC + state code + number
 LC_FEE_FORM = "Little Champ Registration"  # registration fee item and Razorpay page of Little Champ
 SLOT_LETTERS = {"A": 1, "B": 2, "C": 3}  # slot letter -> Yearly Exam Date CT tg_date_<n>
+# School code prefix of the other programs, before the state code (CKMP0001) -> the program column.
+PROGRAM_PREFIXES = {"CK": "is_chitrakala", "WF": "is_wof"}
+ART_TEACHER = "Art Teacher / Coordinator"  # School Subject of the Chitrakala art teacher
+WOF_FEE_FORM = "WOF Olympiad"  # fee item and Razorpay page of WOF schools
+CHITRAKALA_FORM = "WOF Registration"  # the Chitrakala form: fee item, Razorpay page and exam row form type
+CHITRAKALA_GROUP = "CHITRAKALA ENTRIES"  # template group header of the competition counts
+GROUP_LABELS = {g: g.replace("_", " ").title() for g in GROUPS}  # group_a -> Group A
 SEP = "|"  # separator in cell paths, e.g. "staff|PRINCIPAL|email"
 
 # Header words -> subject key. More specific words first ("SOCIAL" before "SCIENCE").
@@ -175,7 +197,12 @@ SCHOOL_LABELS = {
 	"district": "District",
 	"state": "State",
 	"pincode": "PIN Code",
+	"is_wof": "WOF (1)",
+	"is_chitrakala": "Chitrakala (1)",
 }
+# The two program columns -> the Customer's checkbox.
+PROGRAM_FIELDS = {"is_wof": "custom_is_wof", "is_chitrakala": "is_chitrakala"}
+PROGRAM_LABELS = {"is_wof": "WOF", "is_chitrakala": "CHITRAKALA"}
 
 # Customer fields shown in the preview: (customer field, label, clean value key)
 CUSTOMER_PREVIEW = [
@@ -206,6 +233,9 @@ ISSUE_CATEGORIES = {
 	"book": "book",
 	"staff": "staff",
 	"customer": "existing customer",
+	"program": "WOF / Chitrakala",
+	"fee": "registration fee",
+	"payment": "payment",
 	"missing": "missing value",
 }
 
@@ -226,6 +256,9 @@ PAYMENT_COLUMNS = {
 }
 # Payment mode of the sheet -> key of manual_registration_invoice.PAYMENT_MODES.
 SHEET_PAYMENT_MODES = {"UPI": "upi", "QR": "upi", "UTR": "neft", "NEFT": "neft", "RTGS": "neft", "CD": "cash", "CASH": "cash", "DD": "dd"}
+# Modes the office writes for a bank transfer, all kept as NEFT.
+TRANSFER_WORDS = ("IMPS", "TRANSFER", "NET BANKING", "ONLINE", "IFT", "WITHIN")
+STATE_ALIASES = {"new delhi": "Delhi", "chattisgarh": "Chhattisgarh", "chattisagarh": "Chhattisgarh", "orissa": "Odisha", "pondicherry": "Puducherry"}
 DEPOSIT_BANKS = {"SBI": "SBI", "HDFC": "HDFC", "CANARA": "Canara Bank", "CANARA BANK": "Canara Bank"}
 
 
@@ -266,9 +299,28 @@ def class_from_header(header: str, classes=()) -> str | None:
 	return next((c for c in classes if c.upper() == header.upper()), header or None)
 
 
+def _program_field(header) -> str | None:
+	"""'WOF', 'IS WOF' or 'WOF CUSTOMER' -> is_wof; the same for CHITRAKALA. None for other headers."""
+	if "%" in _header(header):
+		return None  # WOF(80%) in the Chitrakala register is an amount
+	words = [w for w in re.findall(r"[A-Z]+", _header(header)) if w not in ("IS", "CUSTOMER", "SCHOOL")]
+	name = "".join(words)
+	if name == "WOF":
+		return "is_wof"
+	return "is_chitrakala" if re.fullmatch(r"CHITRA?KALA", name) else None
+
+
+def _group_key(header) -> str | None:
+	"""'GROUP A' or 'A (NURSERY - UKG)' -> group_a."""
+	match = re.match(r"(?:GROUP\W*)?([A-E])\b", _header(header))
+	return f"group_{match.group(1).lower()}" if match else None
+
+
 def _column_spec(group, sub, leaf):
 	if not group:
 		return None
+	if not sub and not leaf and _program_field(group):
+		return ("school", _program_field(group))
 	if group in TOP_FIELDS and not sub:
 		return ("school", TOP_FIELDS[group])
 	if "ADDRESS" in group and sub in ADDRESS_FIELDS:
@@ -278,6 +330,8 @@ def _column_spec(group, sub, leaf):
 	for words, book_type in BOOK_GROUPS:
 		if any(word in group for word in words):
 			return ("book", book_type, sub, leaf) if sub and leaf else None
+	if "CHITRAKALA" in group:
+		return ("competition", sub, leaf) if sub and leaf else None
 	# "EXAM ENROLLMENT" in the template, "OLYMPIAD EXAM" in the Little Champ admin sheet.
 	if ("ENROL" in group or re.search(r"\bEXAMS?$", group)) and sub and leaf:
 		return ("enrollment", sub, leaf)
@@ -301,28 +355,137 @@ def spec_label(spec) -> str:
 		return f"{spec[1].title()} {spec[2].title()}"
 	if kind == "enrollment":
 		return f"{spec[1].title()}, class {spec[2]}"
+	if kind == "competition":
+		return f"Chitrakala {spec[1].title()}, {spec[2].title()}"
 	if kind == "slot":
 		return f"Slot {spec[1].title()}"
 	if kind == "payment":
-		return f"Payment {spec[1]}"
+		return "Student Count" if spec[1] == "student_count" else f"Payment {spec[1]}"
 	if kind == "book":
 		return f"{BOOK_LABELS[spec[1]]} {spec[2].title()}, class {spec[3]}"
 	return spec_path(spec)
 
 
-def _load_sheet(file_url: str):
+def _pick_sheet(names) -> str:
+	"""The sheet to import: the template's REGISTRATION sheet, else the Chitrakala register, else the first."""
+	names = list(names)
+	for word in ("REGISTRATION", "CHITRAKALA"):
+		for name in names:
+			if word in name.upper():
+				return name
+	return names[0]
+
+
+def _sheet_rows(file_url: str) -> tuple[str, list[list]]:
+	"""(sheet name, cell values of every row) of the sheet to import."""
 	from openpyxl import load_workbook
 
-	file_doc = frappe.get_doc("File", {"file_url": file_url})
+	from ito_customization.ito_customization.xlsb_reader import XlsbWorkbook
+
+	content = frappe.get_doc("File", {"file_url": file_url}).get_content()
+	if file_url.lower().endswith(".xlsb"):
+		workbook = XlsbWorkbook(content)
+		name = _pick_sheet(workbook.sheets)
+		return name, workbook.rows(name)
 	# read_only streams the sheet, much faster for big files; it cannot edit, which is not needed here.
-	workbook = load_workbook(io.BytesIO(file_doc.get_content()), data_only=True, read_only=True)
-	sheet = next(
-		(ws for ws in workbook.worksheets if "REGISTRATION" in ws.title.upper()), workbook.worksheets[0]
-	)
-	return workbook, sheet
+	workbook = load_workbook(io.BytesIO(content), data_only=True, read_only=True)
+	try:
+		name = _pick_sheet(workbook.sheetnames)
+		return name, [list(row) for row in workbook[name].iter_rows(values_only=True)]
+	finally:
+		workbook.close()
+
+
+def _register_layout(rows):
+	"""(first data row index, columns) when the sheet is the Chitrakala register, else None."""
+	for at, row in enumerate(rows[:10]):
+		headers = [_header(v) for v in row]
+		if "SCHOOL CODE" in headers and "SCHOOL NAME" in headers and any(competition_key(h) for h in headers):
+			return at + 2, _register_columns(row, rows[at + 1] if at + 1 < len(rows) else [])
+	return None
+
+
+# Register header -> field. A header that comes twice (ADDRESS, EMAIL ID ...) counts the first time.
+REGISTER_FIELDS = {
+	"REG REC DATE": ("school", "registration_date"),
+	"SCHOOL CODE": ("school", "school_code"),
+	"SCHOOL NAME": ("school", "school_name"),
+	"ADDRESS": ("school", "address"),
+	"CITY": ("school", "city"),
+	"TALUKA": ("school", "taluka"),
+	"DISTRICT": ("school", "district"),
+	"STATE": ("school", "state"),
+	"PINCODE": ("school", "pincode"),
+	"PIN CODE": ("school", "pincode"),
+	"MOBILE NO": ("school", "mobile"),
+	"EMAIL ID": ("school", "email"),
+	"SCHOOL EMAIL ID": ("school", "email"),
+	"PRINCIPAL": ("staff", "PRINCIPAL", "name"),
+	"NUMBER-1": ("staff", "PRINCIPAL", "mobile"),
+	"OMSOCN_NAME": ("staff", "OVERALL COORDINATOR", "name"),
+	"OMSOCN_MOB": ("staff", "OVERALL COORDINATOR", "mobile"),
+	"MOB NO": ("staff", ART_TEACHER.upper(), "mobile"),
+	"REG PAYMENT DATE": ("payment", "date"),
+	"PAYMENT MODE": ("payment", "mode"),
+	"BANK NAME": ("payment", "bank"),
+	"AMOUNT": ("payment", "amount"),
+	"PAYMENT CONFIRMATION STATUS": ("payment", "status"),
+	"STUDENT COUNT": ("payment", "student_count"),
+	"TOTAL AMT": ("payment", "total"),
+}
+
+
+def _register_columns(top, second) -> list:
+	"""The field of each column of the register: row 1 has the names, row 2 the groups of a competition."""
+	columns, used, competition = [], set(), None
+	for i in range(max(len(top), len(second))):
+		header = _header(top[i] if i < len(top) else None)
+		group = _header(second[i] if i < len(second) else None)
+		spec = None
+		if header:
+			competition = header if competition_key(header) and group else None
+		if competition and group:
+			spec = ("competition", competition, group)
+		elif _program_field(header):
+			spec = ("school", _program_field(header))
+		elif header.startswith("ART TEACHER"):
+			spec = ("staff", ART_TEACHER.upper(), "name")
+		elif header.startswith("CHEQ") and "REF" in header:
+			spec = ("payment", "reference")
+		elif header.startswith("RETENTION"):
+			spec = ("payment", "retention")
+		else:
+			spec = REGISTER_FIELDS.get(header)
+		if spec in used:
+			spec = None
+		used.add(spec)
+		columns.append(spec)
+	return columns
+
+
+def _register_value(spec, value):
+	"""The register keeps the history of a school in one cell ("11.07.2026/20.07/13.08", "NEFT/UPI").
+	The first date and the first payment mode are used."""
+	if spec in (("school", "registration_date"), ("payment", "date")):
+		if isinstance(value, (int, float)):
+			from openpyxl.utils.datetime import from_excel
+
+			return from_excel(value)
+		found = re.search(r"\d{1,2}\.\d{1,2}\.\d{2,4}", _text(value))
+		return found.group() if found else value
+	if spec == ("payment", "mode"):
+		mode = _header(value)
+		first = mode.split("/")[0].strip()
+		if first not in SHEET_PAYMENT_MODES and any(word in mode for word in TRANSFER_WORDS):
+			return "NEFT"
+		return first
+	if spec == ("school", "email"):
+		return next((e for e in re.split(r"[/,;&\s]+", _text(value)) if validate_email_address(e)), value)
+	return value
 
 
 def _header_layout(rows):
+	"""(first data row index, field of each column)."""
 	header_at = next(
 		(i for i, row in enumerate(rows[:10]) if row and _header(row[0]) == "REGISTRATION DATE"), None
 	)
@@ -342,20 +505,25 @@ def _header_layout(rows):
 			group, sub = g, None
 		if s:
 			sub = s
-		columns.append(_column_spec(group, sub, leaf))
-	return header_at, columns
+		# The WOF and CHITRAKALA columns may sit alone or under a group, but only the column that has the
+		# header itself counts: a blank column after it must not be read as the same field.
+		program = _program_field(leaf or s or g)
+		if program:
+			columns.append(("school", program))
+		elif not (g or s or leaf) and not sub and _program_field(group):
+			columns.append(None)
+		else:
+			columns.append(_column_spec(group, sub, leaf))
+	return header_at + 3, columns
 
 
 def read_records(file_url: str) -> list[dict]:
 	"""Parse the registration sheet into one record per school row."""
 	from openpyxl.utils import get_column_letter
 
-	workbook, sheet = _load_sheet(file_url)
-	try:
-		rows = [list(row) for row in sheet.iter_rows(values_only=True)]
-	finally:
-		workbook.close()
-	header_at, columns = _header_layout(rows)
+	_name, rows = _sheet_rows(file_url)
+	register = _register_layout(rows)
+	first_row, columns = register or _header_layout(rows)
 
 	# Paths and labels are the same for every row, so they are worked out once per column.
 	used = [
@@ -364,9 +532,10 @@ def read_records(file_url: str) -> list[dict]:
 		if spec is not None
 	]
 	records = []
-	for offset, row in enumerate(rows[header_at + 3 :]):
-		row_no = header_at + 4 + offset
+	for offset, row in enumerate(rows[first_row:]):
+		row_no = first_row + 1 + offset
 		record = _empty_record(row_no)
+		record["is_register"] = bool(register)
 		width = len(row)
 		for col, spec, path, label, letter in used:
 			record["cells"][path] = f"{letter}{row_no}"
@@ -374,7 +543,7 @@ def read_records(file_url: str) -> list[dict]:
 			value = row[col] if col < width else None
 			if value is None or _text(value) == "":
 				continue
-			_put_value(record, spec, value)
+			_put_value(record, spec, _register_value(spec, value) if register else value)
 		if record["school"].get("school_code") or record["school"].get("school_name"):
 			records.append(record)
 	return records
@@ -386,6 +555,7 @@ def _empty_record(row_no):
 		"school": {},
 		"staff": {},
 		"enrollment": {},
+		"competition": {},
 		"slots": {},
 		"payment": {},
 		"books": [],
@@ -402,8 +572,8 @@ def _put_value(record, spec, value):
 		record["payment"][spec[1]] = value
 	elif kind == "staff":
 		record["staff"].setdefault(spec[1], {})[spec[2]] = value
-	elif kind == "enrollment":
-		record["enrollment"].setdefault(spec[1], {})[spec[2]] = value
+	elif kind in ("enrollment", "competition"):
+		record[kind].setdefault(spec[1], {})[spec[2]] = value
 	elif kind == "slot":
 		record["slots"][spec[1]] = value
 	elif kind == "book":
@@ -423,8 +593,8 @@ def _drop_value(record, spec):
 		record["payment"].pop(spec[1], None)
 	elif kind == "staff":
 		record["staff"].get(spec[1], {}).pop(spec[2], None)
-	elif kind == "enrollment":
-		record["enrollment"].get(spec[1], {}).pop(spec[2], None)
+	elif kind in ("enrollment", "competition"):
+		record[kind].get(spec[1], {}).pop(spec[2], None)
 	elif kind == "slot":
 		record["slots"].pop(spec[1], None)
 	elif kind == "book":
@@ -435,7 +605,7 @@ def apply_corrections(record: dict, corrections: dict | None) -> None:
 	"""Put the values corrected on the import form in place of the sheet values."""
 	for path, value in (corrections or {}).items():
 		spec = tuple(path.split(SEP))
-		if not spec or spec[0] not in ("school", "staff", "enrollment", "slot", "book", "payment"):
+		if not spec or spec[0] not in ("school", "staff", "enrollment", "competition", "slot", "book", "payment"):
 			continue
 		if value is None or _text(value) == "":
 			_drop_value(record, spec)
@@ -465,11 +635,25 @@ def _name_words(text: str) -> frozenset[str]:
 	return frozenset(re.findall(r"[A-Z]+", text)) - NAME_FILLER
 
 
+def _is_wof_subject(name) -> bool:
+	"""WOF's own olympiads, by name. The Customer has no slot field for them."""
+	return "WOF" in _name_words(name or "")
+
+
 def subject_for(header: str, ctx) -> str | None:
 	"""The School Subject a column header means: by key (code or keyword), else by name.
 
 	By name, every word of the subject's name must be in the header. Subjects of the exam
-	schedule are tried first, and the longest name wins ("WOF Indian Heritage Olympiad")."""
+	schedule are tried first, and the longest name wins ("WOF Indian Heritage Olympiad").
+
+	A WOF header takes the WOF subject first: "WOF Global GK Olympiad" also has the word GK, which
+	would otherwise find the ITO General Knowledge subject."""
+	if _is_wof_subject(header):
+		words = _name_words(header)
+		for names in (ctx.schedule, ctx.subject_words):
+			found = [n for n in names if _is_wof_subject(n) and ctx.subject_words.get(n, {""}) <= words]
+			if found:
+				return max(found, key=lambda n: len(ctx.subject_words[n]))
 	subject = ctx.subject_by_key.get(subject_key(header) or "")
 	if subject:
 		return subject
@@ -491,7 +675,10 @@ def build_context(exam_detail: str) -> frappe._dict:
 
 	# Only subjects of the schedule's own program: a Little Champ schedule never offers ITO subjects.
 	schedule = {}
+	competitions = []  # Chitrakala competitions of the schedule (For Chitrakala)
 	for row in ed.target_dates:
+		if row.subject and row.for_chitrakala and not is_lc and row.subject not in competitions:
+			competitions.append(row.subject)
 		if row.subject and not row.for_chitrakala and (is_lc or not row.is_little_champ):
 			schedule[row.subject] = {n: row.get(f"tg_date_{n}") for n in (1, 2, 3)}
 
@@ -538,6 +725,8 @@ def build_context(exam_detail: str) -> frappe._dict:
 		subject_by_key=by_key,
 		subject_words={row.name: _name_words(row.name) for row in subjects},
 		schedule=schedule,
+		competitions=competitions,
+		fees={},  # program -> company, item and rate of its registration fee, or the error text
 		book_classes=book_classes,
 		book_subjects={
 			row.name: (row.abbr or "").upper()
@@ -546,7 +735,7 @@ def build_context(exam_detail: str) -> frappe._dict:
 		all_subjects=set(frappe.get_all("School Subject", pluck="name")),
 		little_champ_subjects=set(frappe.get_all("School Subject", {"little_champ": 1}, pluck="name")),
 		classes=set(frappe.get_all("Class", pluck="name")),
-		states={name.lower(): name for name in STATE_NAME_TO_CODE},
+		states={**STATE_ALIASES, **{name.lower(): name for name in STATE_NAME_TO_CODE}},
 		codes_seen=set(),
 		book_matches={},  # (book type, column header, class) -> (subject, field) or None
 		slot_use={},  # (subject, letter) -> number of schools, for the schedule gap check
@@ -677,6 +866,11 @@ def _whole_number(value):
 	return int(count)
 
 
+def _program_prefix(code) -> str:
+	"""CK or WF of a Chitrakala or WOF school code (CKMP0001), else an empty string."""
+	return code[:2] if re.match(r"(?:CK|WF)[A-Z]{2,}\d", code or "") else ""
+
+
 def _code_field(ctx) -> str:
 	"""The Customer field that holds the school code: custom_school_code for Little Champ."""
 	return "custom_school_code" if ctx.is_lc else "custom_ito_school_code"
@@ -722,10 +916,11 @@ def check_record(record: dict, ctx) -> frappe._dict:
 		clean.existing = frappe.db.exists("Customer", clean.school_code) or frappe.db.get_value(
 			"Customer", {_code_field(ctx): clean.school_code}, "name"
 		)
+	program_prefix = _program_prefix(clean.school_code) if not ctx.is_lc else ""
 	# A new school's code must fit its state. An existing school keeps its code, so only warn.
 	code_issue = issues.warning if clean.existing else issues.error
 	if clean.state and clean.school_code:
-		prefix = (LC_PREFIX if ctx.is_lc else "") + STATE_NAME_TO_CODE[clean.state]
+		prefix = (LC_PREFIX if ctx.is_lc else program_prefix) + STATE_NAME_TO_CODE[clean.state]
 		match = re.match(r"^([A-Z]+)\d+$", clean.school_code)
 		if not match:
 			code_issue("code", _("must be letters followed by digits"), sp("school_code"))
@@ -780,11 +975,16 @@ def check_record(record: dict, ctx) -> frappe._dict:
 				sp("registration_date"),
 			)
 
+	_check_programs(src, ctx, clean, issues)
 	_check_staff(record, ctx, clean, issues)
 	slot_by_subject_key = _check_slots(record, ctx, clean, issues)
 	_check_enrollment(record, ctx, clean, issues, slot_by_subject_key)
+	_check_competitions(record, ctx, clean, issues)
+	_check_program_fees(ctx, clean, issues)
 	clean.books = _check_books(record["books"], ctx, issues)
 	clean.payment = _read_payment(record["payment"])
+	if record.get("is_register"):
+		_check_register(record, clean, issues)
 
 	if clean.existing:
 		category, is_lc = frappe.db.get_value(
@@ -800,8 +1000,119 @@ def check_record(record: dict, ctx) -> frappe._dict:
 	clean.issues = issues.items
 	clean.errors = issues.errors
 	clean.warnings = issues.warnings
-	clean.fields = _editable_fields(record)
+	clean.fields = _editable_fields(record, ctx)
 	return clean
+
+
+def _check_programs(src, ctx, clean, issues):
+	"""The WOF and CHITRAKALA columns: 1 means the school is in that program."""
+	stored = {}
+	if clean.existing:
+		stored = frappe.db.get_value("Customer", clean.existing, list(PROGRAM_FIELDS.values()), as_dict=True) or {}
+	clean.program_marks = []  # programs with 1 or yes in this row, to tick on the Customer
+	by_code = PROGRAM_PREFIXES.get(_program_prefix(clean.school_code)) if not ctx.is_lc else None
+	for field, customer_field in PROGRAM_FIELDS.items():
+		value = _text(src.get(field)).upper()
+		path = spec_path(("school", field))
+		clean[field] = not ctx.is_lc and bool(cint(stored.get(customer_field)))
+		if not value and field == by_code:
+			value = "1"
+		if value in ("", "0", "NO", "N", "FALSE"):
+			continue
+		if value not in ("1", "YES", "Y", "TRUE"):
+			issues.error("program", _("must be 1, Yes or empty, not {0}").format(value), path)
+		elif ctx.is_lc:
+			issues.error("program", _("a Little Champ schedule cannot import WOF or Chitrakala schools"), path)
+		else:
+			clean[field] = True
+			clean.program_marks.append(field)
+	if "is_wof" in clean.program_marks and clean.existing and not cint(stored.get("custom_is_wof")):
+		summary = _exams_summary_name(clean.existing, ctx)
+		if summary and any(_own_row(row, ctx) for row in frappe.get_doc("Exams Summary", summary).exam_summary):
+			issues.warning(
+				"program",
+				_("this school already has ITO exam rows in {0}, they are kept and the WOF exams are added").format(summary),
+				spec_path(("school", "is_wof")),
+			)
+
+
+def _check_competitions(record, ctx, clean, issues):
+	"""Chitrakala counts per competition and group, with the rules of the portal's Entry Matrix: Group A
+	only for colouring; handwriting counts Groups B and C under B, and D and E under D."""
+	matrix = {}
+	entered = False
+	for header, by_group in record["competition"].items():
+		key = competition_key(header)
+		subject = next(
+			(c for c in ctx.competitions if _header(c) == _header(header) or (key and competition_key(c) == key)), None
+		)
+		for leaf, value in by_group.items():
+			path = spec_path(("competition", header, leaf))
+			count = _whole_number(value)
+			if count is None:
+				issues.error("count", _("{0} is not a whole number").format(_text(value)), path)
+				continue
+			if not count:
+				continue
+			entered = True
+			if not clean.is_chitrakala:
+				issues.error("program", _("has a count, but CHITRAKALA is not 1 or Yes for this school"), path)
+				break
+			if not subject:
+				issues.error(
+					"schedule",
+					_("{0} is not a Chitrakala competition of exam schedule {1}").format(header.title(), ctx.exam_detail),
+					path,
+				)
+				break
+			group = _group_key(leaf)
+			if not group:
+				issues.error("class", _("{0} is not Group A to E").format(leaf), path)
+				continue
+			if group == "group_a" and not is_colouring(subject):
+				issues.warning("count", _("Group A can only take colouring, {0} not saved").format(count), path)
+				continue
+			if key == "handwriting":
+				group = {"group_c": "group_b", "group_e": "group_d"}.get(group, group)
+			row = matrix.setdefault(subject, dict.fromkeys(GROUPS, 0))
+			row[group] += count
+	clean.competitions = matrix
+	if "is_chitrakala" in clean.program_marks and not entered:
+		issues.warning(
+			"program", _("no Chitrakala counts in this row, the school is only marked as Chitrakala"),
+			spec_path(("school", "is_chitrakala")),
+		)
+
+
+def _check_register(record, clean, issues):
+	"""What only the Chitrakala register has: the retention, a student total and cancelled schools."""
+	src = record["payment"]
+	clean.payment.as_paid = True  # the amount is the registration payment alone, so it is used as it is
+	if _text(src.get("status")).upper().startswith("CANCEL"):
+		issues.error("payment", _("the registration is cancelled, the school is not imported"), spec_path(("payment", "status")))
+	total, retention = _whole_number(src.get("total")), src.get("retention")
+	if total and isinstance(retention, (int, float)) and 0 < retention < total:
+		clean.retention = flt(retention / total * 100, 2)
+	count, entries = _whole_number(src.get("student_count")), _competition_entries(clean)
+	if count and count != entries:
+		issues.warning(
+			"count",
+			_("STUDENT COUNT is {0} but the groups add up to {1}, the groups are saved and billed").format(count, entries),
+			spec_path(("payment", "student_count")),
+		)
+
+
+def _competition_entries(clean) -> int:
+	return sum(sum(groups.values()) for groups in clean.competitions.values())
+
+
+def _check_program_fees(ctx, clean, issues):
+	"""A WOF or Chitrakala row needs its own fee in ERP. Only those rows stop, not the whole file."""
+	for program, field, billed in (("WOF", "is_wof", clean.enrollment), ("Chitrakala", "is_chitrakala", clean.competitions)):
+		if clean[field] and billed:
+			error = _program_fee(ctx, program).get("error")
+			if error:
+				issues.error("fee", error, spec_path(("school", field)))
 
 
 def _check_staff(record, ctx, clean, issues):
@@ -816,6 +1127,8 @@ def _check_staff(record, ctx, clean, issues):
 			subject = "Principal"
 		elif "OVERALL" in role or role.startswith("COORDINATOR"):
 			subject = "Overall Coordinator"
+		elif role == ART_TEACHER.upper() and ART_TEACHER in ctx.all_subjects:
+			subject = ART_TEACHER
 		else:
 			subject = subject_for(role, ctx)
 		if not subject or subject not in ctx.all_subjects:
@@ -865,6 +1178,13 @@ def _check_slots(record, ctx, clean, issues):
 				continue
 			slot_by_subject_key[subject] = letter
 			continue
+		if _is_wof_subject(header):
+			subject = subject_for(header, ctx)
+			if letter not in SLOT_LETTERS:
+				issues.error("slot", _("must be A, B or C, not {0}").format(letter), spec_path(("slot", header)))
+			elif subject:
+				slot_by_subject_key[subject] = letter
+			continue
 		key = subject_key(header)
 		if key not in SLOT_FIELDS:
 			continue  # e.g. EVS: no exam and no slot field on the school
@@ -896,7 +1216,7 @@ def _check_enrollment(record, ctx, clean, issues, slot_by_subject_key):
 				action={"type": "add_to_schedule", "subject": subject},
 			)
 			continue
-		letter = slot_by_subject_key.get(subject if ctx.is_lc else key)
+		letter = slot_by_subject_key.get(subject if ctx.is_lc or _is_wof_subject(subject) else key)
 		slot_date = ctx.schedule[subject].get(SLOT_LETTERS[letter]) if letter else None
 		added = False
 		for class_header, value in by_class.items():
@@ -1000,10 +1320,12 @@ def _check_books(cells: list[dict], ctx, issues) -> list[dict]:
 	return list(rows.values())
 
 
-def _editable_fields(record) -> list[dict]:
+def _editable_fields(record, ctx) -> list[dict]:
 	"""School and staff values of a row, for the "Edit values" dialog."""
 	fields = []
 	for field, label in SCHOOL_LABELS.items():
+		if ctx.is_lc and field in PROGRAM_FIELDS:
+			continue
 		path = spec_path(("school", field))
 		fields.append({"path": path, "label": label, "value": _text(record["school"].get(field))})
 	for role, person in record["staff"].items():
@@ -1037,12 +1359,15 @@ def _preview(clean, ctx) -> dict:
 		for _field, label, key in CUSTOMER_PREVIEW:
 			if clean.get(key):
 				changes.append({"label": label, "old": "", "new": _text(clean.get(key))})
+	for field in clean.program_marks:
+		if not (clean.existing and cint(frappe.db.get_value("Customer", clean.existing, PROGRAM_FIELDS[field]))):
+			changes.append({"label": f"Is {PROGRAM_LABELS[field].title() if field != 'is_wof' else 'WOF'}", "old": _("No"), "new": _("Yes")})
 
 	return {
 		"is_new": not clean.existing,
 		"changes": changes,
 		"staff": [{"role": k, **v} for k, v in clean.staff.items()],
-		"exams": clean.enrollment,
+		"exams": clean.enrollment + _competition_rows(clean),
 		"books": [
 			{
 				"subject": b["subject"],
@@ -1118,6 +1443,10 @@ def import_record(clean, ctx) -> str:
 		_step(clean, _("saving the Exams Summary (exam rows)"))
 		_update_exams_summary(customer.name, clean, ctx)
 
+	if clean.competitions:
+		_step(clean, _("saving the Chitrakala entries (Exams Summary and Competition Entry Matrix)"))
+		_update_competitions(customer.name, clean, ctx)
+
 	if clean.books:
 		_step(clean, _("saving the Study Material Order (book counts)"))
 		_update_books_selection(customer, clean, ctx)
@@ -1192,6 +1521,11 @@ def _failure_hint(e, text) -> str | None:
 
 
 def _customer_values(clean, ctx) -> dict:
+	marks = {PROGRAM_FIELDS[field]: 1 for field in clean.program_marks}
+	if clean.get("retention"):
+		marks["custom_retention"] = clean.retention
+	if clean.is_wof:
+		marks["custom_wof_registration_date"] = clean.registration_date
 	return {
 		"customer_name": clean.school_name,
 		"custom_state": clean.state,
@@ -1202,6 +1536,7 @@ def _customer_values(clean, ctx) -> dict:
 		"custom_registration_date": clean.registration_date,
 		"custom_current_academic_year": ctx.academic_year,
 		**clean.slots,
+		**marks,
 	}
 
 
@@ -1235,31 +1570,82 @@ def _form_type(ctx) -> str:
 	return FORM_TYPES[bool(ctx.is_lc)]
 
 
-def _own_row(row, ctx) -> bool:
+def _own_row(row, ctx, is_wof=False) -> bool:
 	"""An exam row of the registration itself, not of a book order or another form. The portal leaves
-	the form type empty on the rows it writes."""
+	the form type empty on the rows it writes, and every row of a WOF Exams Summary has none."""
+	if is_wof:
+		return not row.form_type
 	return (row.form_type or _form_type(ctx)) == _form_type(ctx)
 
 
-def _exams_summary_name(customer, ctx):
+def _exams_summary_name(customer, ctx, is_wof=False):
 	return frappe.db.get_value(
 		"Exams Summary",
-		{"customer": customer, "exam_detail": ctx.exam_detail, "is_wof": 0, "is_little_champ": int(ctx.is_lc)},
+		{
+			"customer": customer,
+			"exam_detail": ctx.exam_detail,
+			"is_wof": int(is_wof),
+			"is_little_champ": int(ctx.is_lc),
+		},
 	)
 
 
-def _update_exams_summary(customer: str, clean, ctx) -> None:
-	name = _exams_summary_name(customer, ctx)
+def _exams_summary_doc(customer, ctx, is_wof=False):
+	name = _exams_summary_name(customer, ctx, is_wof)
 	if name:
-		doc = frappe.get_doc("Exams Summary", name)
-	else:
-		doc = frappe.new_doc("Exams Summary")
-		doc.update({"customer": customer, "exam_detail": ctx.exam_detail, "is_wof": 0, "is_little_champ": int(ctx.is_lc)})
+		return frappe.get_doc("Exams Summary", name)
+	doc = frappe.new_doc("Exams Summary")
+	doc.update(
+		{
+			"customer": customer,
+			"exam_detail": ctx.exam_detail,
+			"is_wof": int(is_wof),
+			"is_little_champ": int(ctx.is_lc),
+		}
+	)
+	return doc
+
+
+def _competition_rows(clean) -> list[dict]:
+	"""The Chitrakala counts as exam rows: one per competition and group, the group in the class field."""
+	return [
+		{"subject": subject, "class": GROUP_LABELS[group], "no_of_students": count}
+		for subject, groups in clean.competitions.items()
+		for group, count in groups.items()
+		if count
+	]
+
+
+def _entry_matrix_name(customer):
+	"""The school's latest Competition Entry Matrix, the one the portal shows."""
+	return frappe.db.get_value("Competition Entry Matrix", {"customer": customer}, "name", order_by="creation desc")
+
+
+def _update_competitions(customer: str, clean, ctx) -> None:
+	"""Save the Chitrakala counts where the portal form saves them. The Exams Summary (never the WOF one)
+	may also hold the school's ITO rows, which are kept."""
+	doc = _exams_summary_doc(customer, ctx)
+	kept = [row.as_dict(no_default_fields=True) for row in doc.exam_summary if row.form_type != CHITRAKALA_FORM]
+	doc.set("exam_summary", [])
+	for row in kept + [{**row, "form_type": CHITRAKALA_FORM} for row in _competition_rows(clean)]:
+		doc.append("exam_summary", row)
+	doc.save(ignore_permissions=True)
+
+	name = _entry_matrix_name(customer)
+	matrix = frappe.get_doc("Competition Entry Matrix", name) if name else frappe.new_doc("Competition Entry Matrix")
+	matrix.customer = customer
+	matrix.is_submitted = 1
+	matrix.set("entry_matrix", [{"subject": subject, **groups} for subject, groups in clean.competitions.items()])
+	matrix.save(ignore_permissions=True)
+
+
+def _update_exams_summary(customer: str, clean, ctx) -> None:
+	doc = _exams_summary_doc(customer, ctx, clean.is_wof)
 
 	# Keep rows of other forms (book orders ...) and the teacher details already typed on exam rows.
 	kept, previous = [], {}
 	for row in doc.exam_summary:
-		if _own_row(row, ctx):
+		if _own_row(row, ctx, clean.is_wof):
 			previous[(str(row.get("class")), row.subject)] = row
 		else:
 			kept.append(row)
@@ -1274,7 +1660,7 @@ def _update_exams_summary(customer: str, clean, ctx) -> None:
 		doc.append(
 			"exam_summary",
 			{
-				"form_type": _form_type(ctx),
+				"form_type": None if clean.is_wof else _form_type(ctx),
 				"subject": entry["subject"],
 				"class": entry["class"],
 				"no_of_students": entry["no_of_students"],
@@ -1346,7 +1732,7 @@ def _child_rows(doc, field):
 
 def _snapshot(clean, ctx) -> dict:
 	"""The state of what a row is going to touch, before it is imported."""
-	snap = {"customer": None, "address": None, "contact": None, "exams_summary": None, "books_selection": None}
+	snap = {"customer": None, "address": None, "contact": None, "exams_summary": None, "wof_summary": None, "entry_matrix": None, "books_selection": None}
 	customer = clean.existing
 	if not customer:
 		return snap
@@ -1374,9 +1760,18 @@ def _snapshot(clean, ctx) -> dict:
 			"email_ids": _child_rows(c, "email_ids"),
 			"phone_nos": _child_rows(c, "phone_nos"),
 		}
-	es = _exams_summary_name(customer, ctx)
-	if es:
-		snap["exams_summary"] = {"name": es, "rows": _child_rows(frappe.get_doc("Exams Summary", es), "exam_summary")}
+	for key, is_wof in (("exams_summary", False), ("wof_summary", True)):
+		es = _exams_summary_name(customer, ctx, is_wof)
+		if es:
+			snap[key] = {"name": es, "rows": _child_rows(frappe.get_doc("Exams Summary", es), "exam_summary")}
+	matrix = _entry_matrix_name(customer)
+	if matrix:
+		m = frappe.get_doc("Competition Entry Matrix", matrix)
+		snap["entry_matrix"] = {
+			"name": matrix,
+			"values": {"is_submitted": m.is_submitted},
+			"rows": _child_rows(m, "entry_matrix"),
+		}
 	bs = _open_books_selection(customer)
 	if bs:
 		snap["books_selection"] = {"name": bs, "rows": _child_rows(frappe.get_doc("Study Material Order", bs), "select_books")}
@@ -1401,6 +1796,8 @@ def _undo_record(snap, customer, ctx) -> dict:
 	add("Address", frappe.db.exists("Address", {"address_title": customer}), snap["address"])
 	add("Contact", _principal_contact(customer), snap["contact"])
 	add("Exams Summary", _exams_summary_name(customer, ctx), snap["exams_summary"])
+	add("Exams Summary", _exams_summary_name(customer, ctx, is_wof=True), snap["wof_summary"])
+	add("Competition Entry Matrix", _entry_matrix_name(customer), snap["entry_matrix"])
 	add("Study Material Order", _open_books_selection(customer), snap["books_selection"])
 	old_teachers = set((snap["customer"] or {}).get("teacher_ids") or [])
 	for teacher in frappe.get_all("Teacher", {"customer_reference": customer}, pluck="name"):
@@ -1443,6 +1840,8 @@ def revert_row(undo: dict) -> list[str]:
 			doc.set("phone_nos", before.get("phone_nos") or [])
 		elif doctype == "Exams Summary":
 			doc.set("exam_summary", before.get("rows") or [])
+		elif doctype == "Competition Entry Matrix":
+			doc.set("entry_matrix", before.get("rows") or [])
 		elif doctype == "Study Material Order":
 			doc.set("select_books", before.get("rows") or [])
 		doc.flags.ignore_validate_update_after_submit = True
@@ -1459,7 +1858,7 @@ def revert_row(undo: dict) -> list[str]:
 
 	# The Customer links its primary Contact and Address, so it goes before them (ERPNext also
 	# removes contacts and addresses linked only to a deleted Customer).
-	for doctype in ("Study Material Order", "Exams Summary", "Teacher", "Customer", "Contact", "Address"):
+	for doctype in ("Study Material Order", "Exams Summary", "Competition Entry Matrix", "Teacher", "Customer", "Contact", "Address"):
 		for entry in created.get(doctype, []):
 			if not frappe.db.exists(doctype, entry["name"]):
 				continue
@@ -1542,6 +1941,77 @@ def _add_billing_context(ctx) -> None:
 	)
 
 
+def _program_fee(ctx, program) -> frappe._dict:
+	"""Company, item and rate of the WOF or Chitrakala registration fee, as the portal forms charge it, or
+	{"error": text}. Read once per file, and only when the file has such a school."""
+	from ito_customization.ito_customization import api, wof_registration_payment as wof
+	from ito_customization.ito_customization import registration_payment as rp
+
+	if program in ctx.fees:
+		return ctx.fees[program]
+	# Same as the portal: without a WOF Olympiad fee item, WOF schools pay the WOF Registration fee.
+	forms = (WOF_FEE_FORM, CHITRAKALA_FORM) if program == "WOF" else (CHITRAKALA_FORM,)
+	item, rate = None, 0
+	for form in forms:
+		info = api.get_registration_fee(form_name=form) or {}
+		if info.get("item_code") and flt(info.get("rate_inr")) > 0:
+			item, rate = info["item_code"], flt(info["rate_inr"])
+			break
+	if not item:
+		fee = frappe._dict(error=_("The {0} registration fee item or its rate is not set in ERP.").format(program))
+	else:
+		try:
+			settings = rp._get_razorpay_settings(form_name=WOF_FEE_FORM)[0] if program == "WOF" else wof._get_razorpay_settings()
+			company = settings.company
+		except Exception:
+			frappe.local.message_log = []
+			company = _fallback_account(ctx, "custom_ito_import_fee_account", _("Registration Fee Receiving Account"))
+		# The lookup tries several pages and leaves a message for each one without settings.
+		frappe.local.message_log = []
+		fee = frappe._dict(company=company, item=item, rate=rate)
+	ctx.fees[program] = fee
+	return fee
+
+
+def _registration_fees(clean, customer, ctx) -> list[frappe._dict]:
+	"""The registration fees one school owes: program, company, item, students and rate."""
+	from ito_customization.ito_customization.wof_registration_payment import _get_retention_rate
+
+	fees = []
+	students = sum(e["no_of_students"] for e in clean.enrollment)
+	if students and clean.is_wof:
+		fees.append(frappe._dict(_program_fee(ctx, "WOF"), program="WOF", students=students))
+	elif students:
+		fees.append(
+			frappe._dict(company=ctx.fee_company, item=ctx.fee_item, rate=ctx.fee_rate, program=ctx.program, students=students)
+		)
+	entries = _competition_entries(clean)
+	if entries:
+		fee = frappe._dict(_program_fee(ctx, "Chitrakala"), program="Chitrakala", students=entries)
+		# The school keeps its retention, so it is billed the rest (as on the Chitrakala form).
+		fee.rate = flt(entries * fee.rate * (1 - _get_retention_rate(customer, fee.item)), 2) / entries
+		fees.append(fee)
+	return fees
+
+
+def _has_fee_invoice(customer, fee) -> bool:
+	invoice, row = frappe.qb.DocType("Sales Invoice"), frappe.qb.DocType("Sales Invoice Item")
+	return bool(
+		frappe.qb.from_(invoice)
+		.join(row)
+		.on(row.parent == invoice.name)
+		.select(invoice.name)
+		.where(
+			(invoice.customer == customer)
+			& (invoice.company == fee.company)
+			& (invoice.docstatus < 2)
+			& (row.item_code == fee.item)
+		)
+		.limit(1)
+		.run()
+	)
+
+
 def _fallback_account(ctx, fieldname, label) -> str:
 	"""The company of the receiving account set in Accounts Settings, used when no Razorpay settings are found."""
 	account = frappe.db.get_single_value("Accounts Settings", fieldname)
@@ -1553,7 +2023,9 @@ def _fallback_account(ctx, fieldname, label) -> str:
 	if account_type not in ("Bank", "Cash") or is_group or disabled:
 		frappe.throw(_("{0} {1} must be an enabled Bank or Cash account, not a group.").format(label, account))
 	ctx.receive_accounts[company] = account
-	ctx.billing_fallback.append(_("{0} {1}").format(label, account))
+	note = _("{0} {1}").format(label, account)
+	if note not in ctx.billing_fallback:
+		ctx.billing_fallback.append(note)
 	return company
 
 
@@ -1608,7 +2080,7 @@ def _bill_school(clean, customer, ctx, import_name) -> tuple[list, list]:
 	if not will_pay:
 		notes.append(_("No payment entry: the sheet's payment is not confirmed, or its mode, reference or amount is missing."))
 
-	def pay_invoice(invoice):
+	def pay_invoice(invoice, amount=None):
 		_step(clean, _("creating the Payment Entry for Sales Invoice {0}"), invoice.name)
 		entry = get_payment_entry("Sales Invoice", invoice.name)
 		receive = ctx.get("receive_accounts", {}).get(invoice.company)
@@ -1617,32 +2089,40 @@ def _bill_school(clean, customer, ctx, import_name) -> tuple[list, list]:
 			entry.paid_to_account_currency = frappe.db.get_value("Account", receive, "account_currency")
 		entry.posting_date = entry.reference_date = posting
 		entry.reference_no = pay.reference
+		if amount:
+			# What the school paid: less than the invoice leaves the rest open, more stays unallocated.
+			due = entry.references[0].allocated_amount
+			entry.paid_amount = entry.received_amount = amount
+			entry.references[0].allocated_amount = min(amount, due)
+			if flt(amount - due, 2):
+				notes.append(
+					_("The sheet has {0} paid, the invoice is {1}: {2}.").format(
+						amount, due, _("the rest stays open") if amount < due else _("the extra is kept as an advance")
+					)
+				)
 		entry.insert(ignore_permissions=True)
 		entry.submit()
 		made.append({"doctype": entry.doctype, "name": entry.name})
 
-	students = sum(e["no_of_students"] for e in clean.enrollment)
-	fee_billed = frappe.db.sql(
-		"""SELECT si.name FROM `tabSales Invoice` si JOIN `tabSales Invoice Item` i ON i.parent = si.name
-		WHERE si.customer = %s AND si.company = %s AND si.docstatus < 2 AND i.item_code = %s LIMIT 1""",
-		(customer, ctx.fee_company, ctx.fee_item),
-	)
-	if students and fee_billed:
-		notes.append(_("{0} already has a registration invoice, none is created.").format(customer))
-	elif students:
-		_step(clean, _("creating the registration fee Sales Invoice ({0} students)"), students)
+	# Looked up before any invoice is made: WOF and Chitrakala may use the same fee item.
+	fees = [(fee, _has_fee_invoice(customer, fee)) for fee in _registration_fees(clean, customer, ctx)]
+	for fee, billed in fees:
+		if billed:
+			notes.append(_("{0} already has a {1} registration invoice, none is created.").format(customer, fee.program))
+			continue
+		_step(clean, _("creating the {0} registration fee Sales Invoice ({1} students)"), fee.program, fee.students)
 		invoice = frappe.new_doc("Sales Invoice")
-		invoice.update({"customer": customer, "company": ctx.fee_company, "currency": "INR", "remarks": tag})
+		invoice.update({"customer": customer, "company": fee.company, "currency": "INR", "remarks": tag})
 		invoice.set_posting_time = 1
 		invoice.posting_date = invoice.due_date = posting
-		invoice.append("items", {"item_code": ctx.fee_item, "qty": students, "rate": ctx.fee_rate})
+		invoice.append("items", {"item_code": fee.item, "qty": fee.students, "rate": fee.rate})
 		if has_fields:
 			_set_payment_fields(invoice, pay.mode, details, pay.amount)
 		invoice.insert(ignore_permissions=True)
 		invoice.submit()
 		made.append({"doctype": invoice.doctype, "name": invoice.name})
 		if will_pay:
-			pay_invoice(invoice)
+			pay_invoice(invoice, pay.amount if pay.as_paid else None)
 
 	lines, skipped = [], set()
 	for entry in clean.books:
@@ -1886,7 +2366,7 @@ def _log_row(record, clean, ctx, status, corrections=None, message=None, undo=No
 		"school_name": clean.school_name,
 		"status": status,
 		"customer": customer,
-		"exams_summary": _exams_summary_name(customer, ctx) if customer and frappe.db.exists("Customer", customer) else None,
+		"exams_summary": _main_summary(customer, clean, ctx) if customer and frappe.db.exists("Customer", customer) else None,
 		"books_selection": _open_books_selection(customer) if customer and frappe.db.exists("Customer", customer) else None,
 		"message": "\n".join(lines),
 		"details": json.dumps(details, default=str),
@@ -1895,13 +2375,24 @@ def _log_row(record, clean, ctx, status, corrections=None, message=None, undo=No
 	}
 
 
+def _main_summary(customer, clean, ctx):
+	"""The Exams Summary linked on the row: the WOF one for a WOF school, when it has one."""
+	return (clean.is_wof and _exams_summary_name(customer, ctx, is_wof=True)) or _exams_summary_name(customer, ctx)
+
+
 def _plan_text(clean) -> str:
 	what = _("Updates {0}").format(clean.existing) if clean.existing else _("New school")
 	counts = sum(e["no_of_students"] for e in clean.enrollment)
 	books = sum(row.get(f, 0) for row in clean.books for f in BOOK_QTY_FIELDS)
-	return _("{0}: {1} staff, {2} exam rows, {3} students, {4} books").format(
+	programs = [label for label, on in (("WOF", clean.is_wof), ("Chitrakala", clean.is_chitrakala)) if on]
+	if programs:
+		what += f" ({', '.join(programs)})"
+	text = _("{0}: {1} staff, {2} exam rows, {3} students, {4} books").format(
 		what, len(clean.staff), len(clean.enrollment), counts, books
 	)
+	if clean.competitions:
+		text += ", " + _("{0} Chitrakala entries").format(_competition_entries(clean))
+	return text
 
 
 def run_import(import_name: str) -> None:
@@ -2110,6 +2601,9 @@ def _template_headers(ctx) -> list[tuple]:
 	headers = []
 	for label in TOP_FIELDS:
 		headers.append((label, None, None))
+	if not ctx.is_lc:
+		for label in PROGRAM_LABELS.values():
+			headers.append((label, None, None))
 	for label in ("ADDRESS", "CITY", "TALUKA", "DISTRICT", "STATE", "PIN CODE"):
 		headers.append(("SCHOOL ADDRESS DETAILS", label, None))
 	for role in ["PRINCIPAL", "OVERALL COORDINATOR"] + [f"{s.upper()} TEACHER" for s in subjects]:
@@ -2118,6 +2612,13 @@ def _template_headers(ctx) -> list[tuple]:
 	for subject in subjects:
 		for class_name in ctx.exam_classes:
 			headers.append(("EXAM ENROLLMENT", subject.upper(), class_name.upper()))
+	for subject in ctx.competitions:
+		for group, label in GROUP_LABELS.items():
+			if group == "group_a" and not is_colouring(subject):
+				continue
+			if competition_key(subject) == "handwriting" and group in ("group_c", "group_e"):
+				continue  # counted under Groups B and D
+			headers.append((CHITRAKALA_GROUP, subject.upper(), label.upper()))
 	for book_type in ("wb", "yp", "sg", "tb"):
 		for subject, fields in sorted(ctx.book_classes.items()):
 			classes = set()
@@ -2206,12 +2707,17 @@ def _build_workbook(ctx, headers, data_rows: list[list], editable_rows: int):
 	slot_dv = DataValidation(type="list", formula1='"A,B,C"', allow_blank=True)
 	ws.add_data_validation(state_dv)
 	ws.add_data_validation(slot_dv)
+	mark_dv = DataValidation(type="list", formula1='"1,Yes"', allow_blank=True)
+	if not ctx.is_lc:
+		ws.add_data_validation(mark_dv)
 	for col, (group, sub, _leaf) in enumerate(headers, start=1):
 		letter = get_column_letter(col)
 		if group == "SCHOOL ADDRESS DETAILS" and sub == "STATE":
 			state_dv.add(f"{letter}4:{letter}{last_row}")
 		elif group.startswith("SLOT"):
 			slot_dv.add(f"{letter}4:{letter}{last_row}")
+		elif group in PROGRAM_LABELS.values():
+			mark_dv.add(f"{letter}4:{letter}{last_row}")
 
 	_instructions_sheet(wb, ctx)
 	return wb
@@ -2256,6 +2762,18 @@ def _instructions_sheet(wb, ctx):
 		("", False),
 		("Empty cells never clear data already saved for a school. Re-importing the same school updates it.", False),
 	]
+	if not ctx.is_lc:
+		at = next(i for i, (text, _h) in enumerate(lines) if text.startswith("SCHOOL ADDRESS DETAILS"))
+		lines[at:at] = [
+			("WOF, CHITRAKALA: put 1 or Yes when the school is in that program, both when it is in both. Leave empty for an ITO school.", False),
+			("With 1 under WOF, the EXAM ENROLLMENT counts are saved as WOF exams and billed at the WOF fee, not as ITO.", False),
+			(
+				f"{CHITRAKALA_GROUP}: number of students per competition and group, for schools with 1 under CHITRAKALA. "
+				"Group A Nursery to UKG (colouring only), B classes 1-2, C 3-5, D 6-8, E 9-12. "
+				"Handwriting: classes 1-5 under B, 6-12 under D.",
+				False,
+			),
+		]
 	for i, (text, heading) in enumerate(lines, start=1):
 		cell = ws.cell(row=i, column=1, value=text)
 		if heading:
@@ -2291,7 +2809,7 @@ def download_prefilled(exam_detail: str, customer: str | None = None):
 	else:
 		customers = frappe.get_all(
 			"Exams Summary",
-			filters={"exam_detail": exam_detail, "is_wof": 0, "is_little_champ": int(ctx.is_lc)},
+			filters={"exam_detail": exam_detail, "is_little_champ": int(ctx.is_lc)},
 			pluck="customer",
 			distinct=True,
 		)
@@ -2321,6 +2839,7 @@ def _prefilled_row(customer: str, ctx, headers) -> list:
 		"district": address.get("custom_district") or c.get("custom_district"),
 		"state": (c.get("custom_state") or address.get("state") or "").upper() or None,
 		"pincode": address.get("pincode"),
+		**{field: 1 if cint(c.get(customer_field)) else None for field, customer_field in PROGRAM_FIELDS.items()},
 	}
 	staff = {}
 	for row in c.get("custom_school_teacher_details") or []:
@@ -2331,17 +2850,23 @@ def _prefilled_row(customer: str, ctx, headers) -> list:
 				"email": row.email_id,
 			}
 	enrollment = {}
-	es = _exams_summary_name(customer, ctx)
+	is_wof = not ctx.is_lc and bool(school["is_wof"])
+	es = _exams_summary_name(customer, ctx, is_wof)
 	if es:
 		for row in frappe.get_doc("Exams Summary", es).exam_summary:
-			if _own_row(row, ctx):
+			if _own_row(row, ctx, is_wof):
 				enrollment[(row.subject, str(row.get("class")))] = row.no_of_students
-				if ctx.is_lc and row.slot_date:
-					# Little Champ slots live only on the exam rows: the letter whose schedule date it is.
+				if (ctx.is_lc or _is_wof_subject(row.subject)) and row.slot_date:
+					# Little Champ and WOF subject slots live only on the exam rows: the letter whose schedule date it is.
 					dates = ctx.schedule.get(row.subject) or {}
 					letter = next((k for k, n in SLOT_LETTERS.items() if dates.get(n) == row.slot_date), None)
 					if letter:
 						enrollment[("slot", row.subject)] = letter
+	es = _exams_summary_name(customer, ctx) if school["is_chitrakala"] else None
+	if es:
+		for row in frappe.get_doc("Exams Summary", es).exam_summary:
+			if row.form_type == CHITRAKALA_FORM:
+				enrollment[("competition", competition_key(row.subject) or row.subject, _group_key(row.get("class")))] = row.no_of_students
 	books = {}
 	bs = _open_books_selection(customer)
 	if bs:
@@ -2380,8 +2905,11 @@ def _prefill_value(spec, customer, ctx, school, staff, enrollment, books):
 	if kind == "enrollment":
 		subject = subject_for(spec[1], ctx)
 		return enrollment.get((subject, class_from_header(spec[2], ctx.classes)))
+	if kind == "competition":
+		subject = next((c for c in ctx.competitions if _header(c) == spec[1]), spec[1])
+		return enrollment.get(("competition", competition_key(subject) or subject, _group_key(spec[2])))
 	if kind == "slot":
-		if ctx.is_lc:
+		if ctx.is_lc or _is_wof_subject(spec[1]):
 			return enrollment.get(("slot", subject_for(spec[1], ctx)))
 		field = SLOT_FIELDS.get(subject_key(spec[1]) or "")
 		return customer.get(field) if field else None
@@ -2396,7 +2924,7 @@ def _prefill_value(spec, customer, ctx, school, staff, enrollment, books):
 def download_errors(import_name: str):
 	"""The uploaded sheet with only the rows that were not imported, corrections filled in and an
 	ERRORS column, to fix and upload again."""
-	from openpyxl import load_workbook
+	from openpyxl import Workbook, load_workbook
 	from openpyxl.utils import column_index_from_string
 
 	doc = frappe.get_doc("ITO Bulk Import", import_name)
@@ -2405,9 +2933,17 @@ def download_errors(import_name: str):
 	if not failing:
 		frappe.throw(_("There are no rows with errors."))
 
-	file_doc = frappe.get_doc("File", {"file_url": doc.import_file})
-	wb = load_workbook(io.BytesIO(file_doc.get_content()))
-	ws = next((s for s in wb.worksheets if "REGISTRATION" in s.title.upper()), wb.worksheets[0])
+	if doc.import_file.lower().endswith(".xlsb"):
+		# openpyxl cannot edit .xlsb, so the values go to a new .xlsx.
+		name, rows = _sheet_rows(doc.import_file)
+		wb = Workbook()
+		ws = wb.active
+		ws.title = name
+		for row in rows:
+			ws.append(row)
+	else:
+		wb = load_workbook(io.BytesIO(frappe.get_doc("File", {"file_url": doc.import_file}).get_content()))
+		ws = wb[_pick_sheet(wb.sheetnames)]
 	if ws.protection.sheet:
 		ws.protection.sheet = False
 
