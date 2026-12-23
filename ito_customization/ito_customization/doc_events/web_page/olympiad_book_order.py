@@ -8,7 +8,8 @@ from frappe.utils import cint
 from ito_customization.ito_customization.round_two import (
     ROUND_1,
     ROUND_2,
-    get_subjects,
+    get_books,
+    keep_offered_books,
     require_submitted_registration,
 )
 
@@ -112,6 +113,7 @@ def save_books_order(registration_data):
             round_name = ROUND_2 if data.get("round") == ROUND_2 else ROUND_1
             if round_name == ROUND_2:
                 require_submitted_registration(customer)
+                books_selection = keep_offered_books(books_selection)
 
             if books_selection:
                 create_or_update_books_selection(
@@ -548,7 +550,7 @@ def get_books_order_subjects(round_name=None):
         return []
 
     if round_name == ROUND_2:
-        return get_book_items([subject["name"] for subject in get_subjects()])
+        return get_books()
 
     customer_name = frappe.db.get_value(
         "Portal User",

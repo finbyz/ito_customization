@@ -21,6 +21,7 @@ from ito_customization.ito_customization.portal_billing import billing_access
 from ito_customization.ito_customization.round_two import (
     ROUND_1,
     ROUND_2,
+    check_book_items,
     require_submitted_registration,
 )
 
@@ -1595,6 +1596,7 @@ def create_sales_order_from_books_order(order_data, customer=None, round_name=No
 
         if round_name == ROUND_2:
             require_submitted_registration(customer_name)
+            check_book_items(data)
 
         # -----------------------------------
         # Filter Valid Items
@@ -1787,6 +1789,8 @@ def submit_little_champ_books_order(
         if sales_order_doc.docstatus == 0:
             if not isinstance(trans_items, list) or not trans_items:
                 frappe.throw(_("Please select books before submitting the order."))
+            if sales_order_doc.custom_round == ROUND_2:
+                check_book_items(trans_items)
 
             warehouse = _get_delivery_warehouse(sales_order_doc.company)
             sales_order_doc.set("items", [])
@@ -2050,6 +2054,9 @@ def initiate_little_champ_books_order_payment(
                 "sales_invoice": existing_invoice[0].name,
                 "payment_entry": payment_entry,
             }
+
+        if sales_order_doc.custom_round == ROUND_2:
+            check_book_items(trans_items)
 
         # Rebuild SO items to exactly match what the frontend sent
         sales_order_doc.set("items", [])

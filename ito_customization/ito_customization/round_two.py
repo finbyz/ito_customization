@@ -39,6 +39,19 @@ ONLINE_MODE = "Pay Online (Razorpay)"
 ROLL_HEADERS = {"rollno", "rollnumber", "roll"}
 NOT_QUALIFIED = "-"
 
+# How Round 2 Settings can offer a book. Anything else means the book is not offered.
+SAME_BOOK = "Same Book as Round 1"
+OWN_BOOK = "Separate Round 2 Book"
+# {field of the books in School Subject and in the order: (label, field in Round 2 Settings)}
+BOOK_TYPES = {
+	"practice_workbook_110": ("Practice Workbook", "workbook_offer"),
+	"student_guide_220": ("Student Guide", "guide_offer"),
+	"prev_year_paper_160": ("Previous Year Paper", "paper_offer"),
+}
+# Item attributes of the book items that are variants of an Item Template.
+SUBJECT_ATTRIBUTE = "ITO Subject"
+CLASS_ATTRIBUTE = "ITO Class"
+
 
 # --------------------------------------------------------------------------------------------------
 # Setup: is Round 2 open for this school, and for which subjects
@@ -514,7 +527,7 @@ def get_menu_state():
 	submitted = status == "Submitted"
 	return {
 		"registration": bool(status or get_qualified_students(school)),
-		"books": submitted,
+		"books": submitted and bool(get_book_offers()),
 		"hall_tickets": submitted,
 	}
 
@@ -966,6 +979,180 @@ def parse_upload(rows, state):
 # --------------------------------------------------------------------------------------------------
 
 
+def get_book_offers(settings=None):
+	"""{book field: how it is offered} for the books Round 2 offers."""
+	settings = settings or frappe.get_cached_doc(SETTINGS)
+	offers = {field: settings.get(setting) for field, (_label, setting) in BOOK_TYPES.items()}
+	return {field: offer for field, offer in offers.items() if offer in (SAME_BOOK, OWN_BOOK)}
+
+
+def get_item_prices(items):
+	"""Selling prices in INR of the items that can be sold. Items without a price are left out."""
+	if not items:
+		return {}
+	active = frappe.get_all("Item", filters={"name": ["in", items], "disabled": 0}, pluck="name")
+	prices = frappe.get_all(
+		"Item Price",
+		filters={"item_code": ["in", active], "selling": 1, "currency": "INR"},
+		fields=["item_code", "price_list_rate"],
+		order_by="modified asc",
+	)
+	return {row.item_code: flt(row.price_list_rate) for row in prices if flt(row.price_list_rate) > 0}
+
+
+def get_books(settings=None):
+	"""The books schools can order for Round 2: per subject, each book type with its classes, items and prices.
+
+	"Same Book as Round 1" reads the books of the School Subject. "Separate Round 2 Book" reads only the rows
+	of the settings, so a missing Round 2 book is never replaced by the Round 1 one.
+	"""
+	settings = settings or frappe.get_cached_doc(SETTINGS)
+	offers = get_book_offers(settings)
+	books = {subject["name"]: {field: [] for field in BOOK_TYPES} for subject in get_subjects(settings)}
+	rows = []
+
+	same = [field for field, offer in offers.items() if offer == SAME_BOOK]
+	if same and books:
+		for row in frappe.get_all(
+			"School Subject CT",
+			filters={"parenttype": "School Subject", "parent": ["in", list(books)], "parentfield": ["in", same]},
+			fields=["parent", "parentfield", "class", "item", "item_price"],
+			order_by="idx asc",
+		):
+			rows.append((row.parent, row.parentfield, row.get("class"), row.item, flt(row.item_price)))
+
+	fields = {label: field for field, (label, _setting) in BOOK_TYPES.items()}
+	for row in settings.books:
+		field = fields.get(row.book_type)
+		if row.subject in books and offers.get(field) == OWN_BOOK:
+			rows.append((row.subject, field, row.get("class"), row.item, None))
+
+	prices = get_item_prices(list({row[3] for row in rows if row[3]}))
+	for subject, field, class_name, item, round_1_price in rows:
+		if class_name and item in prices:
+			books[subject][field].append(
+				{"class": class_name, "item": item, "item_price": round_1_price or prices[item]}
+			)
+	return [{"subject": subject, **book_fields} for subject, book_fields in books.items()]
+
+
+def check_book_items(items):
+	"""An order may only hold books that Round 2 offers, at the price the school was shown."""
+	prices = {
+		book["item"]: book["item_price"] for subject in get_books() for field in BOOK_TYPES for book in subject[field]
+	}
+	for row in items or []:
+		if row.get("item") and flt(row.get("qty")) > 0 and prices.get(row["item"]) != flt(row.get("rate")):
+			frappe.throw(
+				_("{0} is no longer offered for Round 2, or its price has changed. Refresh the page and choose the books again.").format(
+					frappe.db.get_value("Item", row["item"], "item_name") or row["item"]
+				)
+			)
+
+
+def keep_offered_books(selection):
+	"""The saved quantities without the books that Round 2 does not offer."""
+	offered = {
+		(subject["subject"], book["class"], field)
+		for subject in get_books()
+		for field in BOOK_TYPES
+		for book in subject[field]
+	}
+	kept = []
+	for row in selection or []:
+		row = dict(row)
+		for field in BOOK_TYPES:
+			if (row.get("subject"), str(row.get("class_grade") or ""), field) not in offered:
+				row[field] = 0
+		if any(cint(row.get(field)) for field in BOOK_TYPES):
+			kept.append(row)
+	return kept
+
+
+@frappe.whitelist()
+def get_books_preview():
+	"""For Round 2 Settings: the classes that have each book, per subject, as saved."""
+	frappe.has_permission(SETTINGS, "read", throw=True)
+	offers = get_book_offers()
+	return {
+		"types": [{"label": label, "offer": offers.get(field)} for field, (label, _setting) in BOOK_TYPES.items()],
+		"subjects": [
+			{
+				"subject": subject["subject"],
+				"classes": [
+					sorted({book["class"] for book in subject[field]}, key=lambda c: cint(c) or 99) for field in BOOK_TYPES
+				],
+			}
+			for subject in get_books()
+		],
+	}
+
+
+def get_variant_books():
+	"""Book items made from an Item Template, as {name, subject code, class, kinds}. The kinds are the values
+	of the other attributes, such as "Pyqp - 2"."""
+	active = frappe.get_all("Item", filters={"variant_of": ["is", "set"], "disabled": 0}, pluck="name")
+	if not active:
+		return []
+	attributes = defaultdict(dict)
+	for row in frappe.get_all(
+		"Item Variant Attribute",
+		filters={"parenttype": "Item", "parent": ["in", active], "attribute_value": ["is", "set"]},
+		fields=["parent", "attribute", "attribute_value"],
+	):
+		attributes[row.parent][row.attribute] = row.attribute_value
+	abbrs = dict(frappe.get_all("School Subject", fields=["name", "abbr"], as_list=True))
+	books = []
+	for name in sorted(attributes):
+		values = attributes[name]
+		subject, class_name = values.pop(SUBJECT_ATTRIBUTE, None), values.pop(CLASS_ATTRIBUTE, None)
+		if subject and class_name:
+			books.append(
+				frappe._dict(
+					name=name,
+					code=subject_code(subject, abbrs.get(subject)),
+					class_name=class_name,
+					kinds=set(values.values()),
+				)
+			)
+	return books
+
+
+@frappe.whitelist()
+def get_book_kinds():
+	"""The kinds of book items to fill from, with how many items each has."""
+	frappe.has_permission(SETTINGS, "write", throw=True)
+	counts = defaultdict(int)
+	for book in get_variant_books():
+		for kind in book.kinds:
+			counts[kind] += 1
+	return [{"kind": kind, "items": counts[kind]} for kind in sorted(counts)]
+
+
+@frappe.whitelist()
+def find_books(kind: str, subjects: str | list):
+	"""The items of one kind for the given subjects, one per class, to fill the Round 2 Books table."""
+	frappe.has_permission(SETTINGS, "write", throw=True)
+	subjects = frappe.parse_json(subjects)
+	abbrs = dict(
+		frappe.get_all("School Subject", filters={"name": ["in", subjects]}, fields=["name", "abbr"], as_list=True)
+	)
+	names = {subject_code(name, abbr): name for name, abbr in abbrs.items()}
+	classes = set(frappe.get_all("Class", filters={"little_champ": 0}, pluck="name"))
+	found = {}
+	for book in get_variant_books():
+		if kind in book.kinds and book.code in names and book.class_name in classes:
+			found.setdefault((names[book.code], book.class_name), book.name)
+	prices = get_item_prices(list(found.values()))
+	books = [
+		{"subject": subject, "class": class_name, "item": item, "item_price": prices.get(item, 0)}
+		for (subject, class_name), item in found.items()
+	]
+	books.sort(key=lambda row: (subjects.index(row["subject"]), cint(row["class"])))
+	with_books = {row["subject"] for row in books}
+	return {"books": books, "missing": [subject for subject in subjects if subject not in with_books]}
+
+
 def require_submitted_registration(customer):
 	"""Round 2 books are ordered for registered students, so the registration comes first."""
 	if customer != ssl.get_session_school().name:
@@ -1006,14 +1193,17 @@ def get_books_state():
 		if order
 		else []
 	)
+	submitted = bool(order and order[0].is_submitted)
 	return {
 		"can_order": bool(doc and doc.status == "Submitted"),
+		"book_types": list(get_book_offers()),
 		"counts": [
 			{"subject": subject, "class": class_name, "students": count}
 			for (subject, class_name), count in counts.items()
 		],
-		"books_selection": books,
-		"submitted": bool(order and order[0].is_submitted),
+		# An open order follows the books offered now. A submitted one stays as it was ordered.
+		"books_selection": books if submitted else keep_offered_books(books),
+		"submitted": submitted,
 	}
 
 

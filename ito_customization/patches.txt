@@ -21,3 +21,4 @@ ito_customization.patches.explain_whatsapp_meta_blocks
 ito_customization.patches.set_result_academic_year
 ito_customization.patches.set_hall_ticket_subjects
 ito_customization.patches.clear_empty_round_2_rows
+ito_customization.patches.set_round_2_books

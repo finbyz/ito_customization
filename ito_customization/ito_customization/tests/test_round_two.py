@@ -84,6 +84,10 @@ class TestRoundTwo(IntegrationTestCase):
 				"application_deadline": add_days(nowdate(), 5),
 				"review_window_deadline": add_days(nowdate(), 10),
 				"apply_book_rule": 0,
+				"workbook_offer": "Same Book as Round 1",
+				"guide_offer": "Same Book as Round 1",
+				"paper_offer": "Do Not Offer",
+				"books": [],
 				"subjects": [
 					{"subject": MATHS, "exam_date": "2027-02-10"},
 					{"subject": SCIENCE, "exam_date": "2027-02-11"},
@@ -169,6 +173,9 @@ class TestRoundTwo(IntegrationTestCase):
 		self.assertFalse(state["saved"])
 
 	def test_results_with_the_other_subject_name_count(self):
+		short_name = "Maths Olympiad (IMO)"
+		if not frappe.db.exists("School Subject", short_name):
+			frappe.get_doc({"doctype": "School Subject", "__newname": short_name}).insert(ignore_permissions=True)
 		other_name = self.make_result("Zara", "9", {"Maths Olympiad (IMO)": 1})
 		students = {s["result"]: s["selected"] for s in round_two.get_state()["students"]}
 		self.assertEqual(students[other_name.name], ["IMO"])
@@ -441,6 +448,81 @@ class TestRoundTwo(IntegrationTestCase):
 		self.assertEqual(len(state["books_selection"]), 1)
 		self.assertIn({"subject": MATHS, "class": "5", "students": 1}, state["counts"])
 		self.assertEqual([s["subject"] for s in books.get_books_order_subjects("Round 2")], [MATHS, SCIENCE, ENGLISH])
+
+	def round_1_paper(self, class_name="5"):
+		return frappe.db.get_value(
+			"School Subject CT", {"parent": MATHS, "parentfield": "prev_year_paper_160", "class": class_name}, "item"
+		)
+
+	def other_paper(self):
+		return frappe.db.get_value("School Subject CT", {"parent": MATHS, "parentfield": "practice_workbook_110"}, "item")
+
+	def test_settings_choose_the_round_2_books(self):
+		frappe.set_user("Administrator")
+		own = {"book_type": "Previous Year Paper", "subject": MATHS, "class": "5", "item": self.other_paper()}
+		offers = {
+			"workbook_offer": "Do Not Offer",
+			"guide_offer": "Same Book as Round 1",
+			"paper_offer": "Separate Round 2 Book",
+		}
+		self.set_settings(**offers, books=[own])
+		maths, science, _english = round_two.get_books()
+		self.assertEqual(maths["practice_workbook_110"], [])
+		self.assertTrue(maths["student_guide_220"])
+		# Only the Round 2 paper: a class or subject without one never gets the Round 1 paper.
+		self.assertEqual([(b["class"], b["item"]) for b in maths["prev_year_paper_160"]], [("5", own["item"])])
+		self.assertEqual(science["prev_year_paper_160"], [])
+		self.assertEqual([t["offer"] for t in round_two.get_books_preview()["types"]][0], None)
+
+		self.assertRaises(frappe.ValidationError, self.set_settings, **offers, books=[own, dict(own)])
+		without_price = {**own, "class": "6", "item": self.fee_item}
+		frappe.db.delete("Item Price", {"item_code": self.fee_item})
+		self.assertRaises(frappe.ValidationError, self.set_settings, **offers, books=[without_price])
+
+	def test_only_offered_books_can_be_ordered(self):
+		from ito_customization.ito_customization.doc_events.web_page import littile_champ_book_order_api as api
+
+		self.save_all()
+		self.pay_offline(600)
+		book = next(s for s in round_two.get_books() if s["subject"] == MATHS)["student_guide_220"][0]
+
+		def order(item, rate):
+			rows = frappe.as_json([{"item": item, "qty": 1, "rate": rate}])
+			return api.create_sales_order_from_books_order(rows, self.school, "Round 2")
+
+		self.assertTrue(order(book["item"], book["item_price"])["success"])
+		self.assertFalse(order(book["item"], 1)["success"])
+		name = order(book["item"], book["item_price"])["sales_order"]
+		paper = [{"item": self.round_1_paper(), "qty": 1, "rate": 160}]
+		self.assertFalse(order(**{"item": paper[0]["item"], "rate": 160})["success"])
+		with self.assertRaises(frappe.ValidationError):
+			api.submit_little_champ_books_order(name, self.school, trans_item_json=frappe.as_json(paper))
+		self.assertFalse(
+			api.initiate_little_champ_books_order_payment(name, self.school, trans_item_json=frappe.as_json(paper))["success"]
+		)
+		kept = round_two.keep_offered_books(
+			[{"subject": MATHS, "class_grade": "5", "student_guide_220": 2, "prev_year_paper_160": 3}]
+		)
+		self.assertEqual((kept[0]["student_guide_220"], kept[0]["prev_year_paper_160"]), (2, 0))
+
+	def test_menu_hides_books_when_none_are_offered(self):
+		self.save_all()
+		self.pay_offline(600)
+		self.assertTrue(round_two.get_menu_state()["books"])
+		frappe.set_user("Administrator")
+		self.set_settings(workbook_offer="Do Not Offer", guide_offer="Do Not Offer")
+		frappe.set_user(self.user)
+		self.assertFalse(round_two.get_menu_state()["books"])
+		self.assertRaises(frappe.PermissionError, round_two.find_books, "Pyqp - 2", [MATHS])
+
+	def test_fill_books_finds_one_item_per_class(self):
+		frappe.set_user("Administrator")
+		kind = "Pyqp - 1"
+		self.assertIn(kind, [row["kind"] for row in round_two.get_book_kinds()])
+		found = round_two.find_books(kind, [MATHS, HINDI])
+		self.assertIn((MATHS, "5", self.round_1_paper()), [(b["subject"], b["class"], b["item"]) for b in found["books"]])
+		self.assertEqual(found["missing"], [HINDI])
+		self.assertEqual(len({b["class"] for b in found["books"]}), len(found["books"]))
 
 	def test_delivery_rule_is_off_for_round_2(self):
 		note = frappe.new_doc("Delivery Note")

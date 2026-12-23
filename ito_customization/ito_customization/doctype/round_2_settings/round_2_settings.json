@@ -17,6 +17,17 @@
   "subjects_section",
   "subjects",
   "books_section",
+  "workbook_offer",
+  "column_break_3",
+  "guide_offer",
+  "column_break_4",
+  "paper_offer",
+  "own_books_section",
+  "fill_books",
+  "books",
+  "preview_section",
+  "books_preview",
+  "delivery_section",
   "apply_book_rule"
  ],
  "fields": [
@@ -98,7 +109,69 @@
   {
    "fieldname": "books_section",
    "fieldtype": "Section Break",
-   "label": "Books"
+   "label": "Books Schools Can Order",
+   "description": "Choose what the Round 2 Books page shows. A book you do not offer disappears from the page."
+  },
+  {
+   "fieldname": "workbook_offer",
+   "fieldtype": "Select",
+   "label": "Practice Workbook",
+   "options": "Do Not Offer\nSame Book as Round 1\nSeparate Round 2 Book",
+   "default": "Do Not Offer"
+  },
+  {
+   "fieldname": "column_break_3",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "guide_offer",
+   "fieldtype": "Select",
+   "label": "Student Guide",
+   "options": "Do Not Offer\nSame Book as Round 1\nSeparate Round 2 Book",
+   "default": "Same Book as Round 1"
+  },
+  {
+   "fieldname": "column_break_4",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "paper_offer",
+   "fieldtype": "Select",
+   "label": "Previous Year Paper",
+   "options": "Do Not Offer\nSame Book as Round 1\nSeparate Round 2 Book",
+   "default": "Separate Round 2 Book"
+  },
+  {
+   "fieldname": "own_books_section",
+   "fieldtype": "Section Break",
+   "label": "Separate Round 2 Books",
+   "depends_on": "eval:doc.workbook_offer==\"Separate Round 2 Book\" || doc.guide_offer==\"Separate Round 2 Book\" || doc.paper_offer==\"Separate Round 2 Book\"",
+   "description": "One row for each subject and class. Use Fill Books to add them all at once."
+  },
+  {
+   "fieldname": "fill_books",
+   "fieldtype": "Button",
+   "label": "Fill Books"
+  },
+  {
+   "fieldname": "books",
+   "fieldtype": "Table",
+   "label": "Round 2 Books",
+   "options": "Round 2 Book"
+  },
+  {
+   "fieldname": "preview_section",
+   "fieldtype": "Section Break",
+   "label": "What Schools Will See"
+  },
+  {
+   "fieldname": "books_preview",
+   "fieldtype": "HTML"
+  },
+  {
+   "fieldname": "delivery_section",
+   "fieldtype": "Section Break",
+   "label": "Delivery"
   },
   {
    "fieldname": "apply_book_rule",
@@ -110,7 +183,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-22 18:00:00.000000",
+ "modified": "2026-12-23 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "Round 2 Settings",
