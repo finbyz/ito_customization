@@ -173,6 +173,7 @@ function render_validation(report) {
                 <tr class="text-success"><td><b>${__("Will be created")}</b></td><td class="text-right"><b>${report.create}</b></td></tr>
                 <tr class="text-info"><td><b>${__("Will be updated (same roll number and year)")}</b></td><td class="text-right"><b>${report.update}</b></td></tr>
                 <tr class="text-danger"><td><b>${__("Will not be imported")}</b></td><td class="text-right"><b>${errors.length}</b></td></tr>
+                <tr><td>${__("Subjects marked as qualified for Round 2")}</td><td class="text-right">${report.qualified}</td></tr>
             </table>
     `;
 

@@ -38,6 +38,12 @@ HEADER_ALIASES = {
 	"round_2_message": ["round_2_message"],
 }
 
+# What a cell of the qualified_round_two column can say, in lower case.
+QUALIFIED_VALUES = {
+	**dict.fromkeys(("1", "yes", "y", "true"), 1),
+	**dict.fromkeys(("0", "no", "n", "false"), 0),
+}
+
 # Numeric subject ids used by the old ITO system (the "subjects" sheet of the offline export).
 LEGACY_SUBJECT_IDS = {
 	"3": "International Maths Olympiad",
@@ -157,6 +163,9 @@ def validate_results(file_url):
 	grouped = group_results(rows)
 	report = check_results(grouped)
 
+	# A Round 1 file without this column leaves every subject not qualified.
+	needed = ["school_code", "student_name"] + (["qualified_round_two"] if "round_1_score" in columns else [])
+
 	report.update(
 		{
 			"rows": len(rows),
@@ -164,7 +173,7 @@ def validate_results(file_url):
 			"rows_without_roll_no": sum(1 for row in rows if not clean_value(row.get("roll_no"))),
 			"ignored_columns": [str(column) for column in columns if column not in HEADER_ALIASES],
 			"missing_columns": [
-				field for field in ("school_code", "student_name") if field not in columns
+				field for field in needed if field not in columns
 			]
 			+ ([] if {"subject_id", "subject_name"} & set(columns) else ["subject_id / subject_name"]),
 		}
@@ -203,7 +212,7 @@ def check_results(grouped):
 	roll_counts = Counter(roll_no for roll_no, _year in grouped)
 
 	subject_cache = {}
-	report = {"create": 0, "update": 0, "errors": [], "warnings": []}
+	report = {"create": 0, "update": 0, "qualified": 0, "errors": [], "warnings": []}
 
 	for (roll_no, year), rows in grouped.items():
 		label = group_label(roll_no, rows, roll_counts)
@@ -228,12 +237,14 @@ def check_results(grouped):
 			problems.append(_("Could not find Class: {0}").format(class_name))
 
 		subjects = []
+		qualified = 0
 		for row in rows:
 			year = clean_value(row.get("academic_year"))
 			if year and year.lower() not in years:
 				problems.append(_("Could not find School Academic Year: {0}").format(year))
 			try:
 				subjects.append((get_row_subject(row, subject_cache), year_key(year)))
+				qualified += get_qualified(row) or 0
 			except frappe.ValidationError as e:
 				problems.append(get_error_text(e))
 		frappe.clear_messages()
@@ -254,6 +265,7 @@ def check_results(grouped):
 			)
 
 		report["create" if is_new else "update"] += 1
+		report["qualified"] += qualified
 
 	return report
 
@@ -471,13 +483,6 @@ def import_student_result(roll_no, rows, subject_cache=None):
 		add_round_1_row(doc, row, subject)
 		add_round_2_row(doc, row, subject)
 
-	# Qualification is given per subject: the student qualified if any subject did. A blank column
-	# leaves it as it was, and so does a file that says "no" for one subject while another has Round 2.
-	if any(is_qualified(row) for row in rows):
-		doc.qualified = 1
-	elif any(has_value(row.get("qualified_round_two")) for row in rows):
-		doc.qualified = 1 if doc.round_2 or any(r.qualified_round_two for r in doc.round_1) else 0
-
 	doc.save(ignore_permissions=True)
 	return not existing_name
 
@@ -496,8 +501,14 @@ def first_value(rows, field):
 	return ""
 
 
-def is_qualified(row):
-	return cint(flt(clean_value(row.get("qualified_round_two")) or 0)) == 1
+def get_qualified(row):
+	"""1 or 0 as the file says for this subject, or None when the cell is blank."""
+	value = clean_value(row.get("qualified_round_two"))
+	if not value:
+		return None
+	if value.lower() not in QUALIFIED_VALUES:
+		frappe.throw(_("Qualified for Round Two must be 1 or 0, not: {0}").format(value))
+	return QUALIFIED_VALUES[value.lower()]
 
 
 def has_value(value):
@@ -511,6 +522,8 @@ def has_value(value):
 def add_round_1_row(doc, row, subject):
 	"""Update the Round 1 row of this subject and year, or add it."""
 	academic_year = clean_value(row.get("academic_year"))
+	# The file alone decides who qualified, subject by subject. A blank cell leaves the tick as it was.
+	qualified = get_qualified(row)
 	values = {
 		"subject": subject,
 		"academic_year": academic_year,
@@ -519,7 +532,7 @@ def add_round_1_row(doc, row, subject):
 		"award": clean_value(row.get("round_1_award")),
 		"topper": clean_value(row.get("round_1_topper")),
 		"message": clean_value(row.get("round_1_message")),
-		"qualified_round_two": cint(is_qualified(row)) if has_value(row.get("qualified_round_two")) else "",
+		"qualified_round_two": "" if qualified is None else qualified,
 	}
 
 	# Don't create an empty Round 1 row.
@@ -818,7 +831,7 @@ def download_result_template():
 		],
 		[
 			"qualified_round_two",
-			"1 for qualified, 0 for not qualified",
+			"1 if the student qualified for Round 2 in this subject, 0 if not. Fill it on every subject row. A blank cell changes nothing",
 		],
 		[
 			"subject_id",

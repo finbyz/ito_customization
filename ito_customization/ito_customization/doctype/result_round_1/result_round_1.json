@@ -78,11 +78,12 @@
   {
    "columns": 1,
    "default": "0",
-   "description": "Qualified for Round Two in this subject. If no subject is ticked, all Round 1 subjects of a qualified student count.",
+   "description": "Qualified for Round 2 in this subject. Set by the uploaded result file only.",
    "fieldname": "qualified_round_two",
    "fieldtype": "Check",
    "in_list_view": 1,
-   "label": "Qualified"
+   "label": "Qualified",
+   "read_only": 1
   },
   {
    "fieldname": "message",
@@ -95,7 +96,7 @@
  "is_submittable": 1,
  "istable": 1,
  "links": [],
- "modified": "2026-12-23 16:00:00.000000",
+ "modified": "2026-12-23 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "Result Round 1",

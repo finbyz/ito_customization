@@ -1,8 +1,8 @@
 """Round 2 registration of ITO schools.
 
 Round 2 has no student upload of its own: the students come from the uploaded Results. A student who
-qualified is ticked on their Result, with their subjects ticked on the Round 1 rows (none ticked means all
-of them). A Round 2 row, holding Round 2 marks, counts as a qualified subject too.
+qualified has the subject ticked on the Round 1 row of their Result, and only the uploaded file sets that
+tick. The Round 2 rows of a Result hold Round 2 marks and are not used here.
 
 - Round 2 Settings: opens the round, and holds its subjects, exam dates, deadlines and fee item.
   A school's Round 2 dates on the Customer win over the dates in the settings.
@@ -172,41 +172,27 @@ def require_window(school, *states):
 # --------------------------------------------------------------------------------------------------
 
 
-def get_qualified_subjects(results, year, abbr_of):
-	"""{Result: {exam code: Round 1 score}} for one academic year."""
-
-	def get_rows(doctype, fieldname, fields):
-		return frappe.get_all(
-			doctype,
-			filters={"parent": ["in", results], "parenttype": "Result", "parentfield": fieldname},
-			fields=fields,
+def get_qualified_subjects(school, year, abbr_of):
+	"""{Result: {exam code: Round 1 score}} for the subjects ticked as qualified in one academic year."""
+	round_1, result = frappe.qb.DocType("Result Round 1"), frappe.qb.DocType("Result")
+	rows = (
+		frappe.qb.from_(round_1)
+		.join(result)
+		.on(result.name == round_1.parent)
+		.select(round_1.parent, round_1.subject, round_1.academic_year, round_1.score)
+		.where(
+			(result.school == school)
+			& (round_1.parenttype == "Result")
+			& (round_1.qualified_round_two == 1)
+			& round_1.subject.isin(list(abbr_of))
 		)
-
-	def this_year(value):
-		# A row without a year was typed in by hand; it belongs to the current results.
-		return year_key(value) in (None, year)
-
-	round_1 = [
-		row
-		for row in get_rows("Result Round 1", "round_1", ["parent", "subject", "academic_year", "score", "qualified_round_two"])
-		if this_year(row.academic_year)
-	]
-	round_2 = [
-		row
-		for row in get_rows("Result Round 2", "round_2", ["parent", "subject_2", "academic_year_2", "round_1_score"])
-		if this_year(row.academic_year_2)
-	]
-	# Students whose qualified subjects are named. For the others every Round 1 subject counts.
-	named = {row.parent for row in round_1 if row.qualified_round_two} | {row.parent for row in round_2}
-
+		.run(as_dict=True)
+	)
 	qualified = defaultdict(dict)
-	for row in round_1:
-		if row.subject in abbr_of and (row.qualified_round_two or row.parent not in named):
+	for row in rows:
+		# A row without a year belongs to the current results.
+		if year_key(row.academic_year) in (None, year):
 			qualified[row.parent][abbr_of[row.subject]] = f"{flt(row.score):g}"
-	for row in round_2:
-		if row.subject_2 in abbr_of:
-			code = abbr_of[row.subject_2]
-			qualified[row.parent][code] = row.round_1_score or qualified[row.parent].get(code, "")
 	return qualified
 
 
@@ -220,18 +206,18 @@ def get_qualified_students(school, subjects=None):
 	if not abbr_of:
 		return []
 
+	qualified = get_qualified_subjects(school.name, year_key(school.academic_year), abbr_of)
+	if not qualified:
+		return []
+
 	results = {
 		row.name: row
 		for row in frappe.get_all(
 			"Result",
-			filters={"school": school.name, "qualified": 1},
+			filters={"name": ["in", list(qualified)]},
 			fields=["name", "student_name", "roll_no", "class"],
 		)
 	}
-	if not results:
-		return []
-
-	qualified = get_qualified_subjects(list(results), year_key(school.academic_year), abbr_of)
 
 	students = [
 		{

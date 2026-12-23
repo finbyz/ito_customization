@@ -133,14 +133,18 @@ class TestRoundTwo(IntegrationTestCase):
 				"student_name": name,
 				"roll_no": f"{self.suffix}{self.serial:03}".upper(),
 				"class": class_name,
-				"qualified": 1 if any(subjects.values()) else 0,
 			}
 		)
 		for subject, qualified in subjects.items():
-			doc.append("round_1", {"subject": subject, "academic_year": year or self.year, "score": 30})
-			if qualified:
-				doc.append("round_2", {"subject_2": subject, "academic_year_2": year or self.year})
-		doc.flags.from_result_import = True
+			doc.append(
+				"round_1",
+				{
+					"subject": subject,
+					"academic_year": year or self.year,
+					"score": 30,
+					"qualified_round_two": qualified,
+				},
+			)
 		return doc.insert(ignore_permissions=True)
 
 	def pay_offline(self, amount, reference="UTR1"):
@@ -171,6 +175,14 @@ class TestRoundTwo(IntegrationTestCase):
 		self.assertEqual([s["student_name"] for s in state["students"]], ["Asha", "Ravi"])
 		self.assertCountEqual(state["students"][0]["selected"], ["IMO", "ISO"])
 		self.assertFalse(state["saved"])
+
+	def test_only_the_tick_on_the_round_1_row_qualifies(self):
+		frappe.set_user("Administrator")
+		doc = self.make_result("No Ticks", "6", {MATHS: 0, SCIENCE: 0})
+		doc.append("round_2", {"subject_2": MATHS, "academic_year_2": self.year, "score_2": "40"})
+		doc.save(ignore_permissions=True)
+		frappe.set_user(self.user)
+		self.assertNotIn(doc.name, [s["result"] for s in round_two.get_state()["students"]])
 
 	def test_results_with_the_other_subject_name_count(self):
 		short_name = "Maths Olympiad (IMO)"

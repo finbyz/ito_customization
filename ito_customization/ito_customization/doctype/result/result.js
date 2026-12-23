@@ -15,14 +15,7 @@ function sync_round_1_values(frm, source_row) {
     frm.refresh_field("round_2");
 }
 
-function sync_all_round_1_values(frm) {
-    (frm.doc.round_1 || []).forEach((row) => sync_round_1_values(frm, row));
-}
-
 frappe.ui.form.on("Result", {
-    qualified(frm) {
-        sync_all_round_1_values(frm);
-    },
     round_1_add(frm, cdt, cdn) {
         sync_round_1_values(frm, frappe.get_doc(cdt, cdn));
     },
