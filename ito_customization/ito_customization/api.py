@@ -36,6 +36,34 @@ def ensure_subject_exists(subject_name):
 			pass
 
 
+def _code_in_brackets(subject_name):
+	"""The exam code at the end of a name: "Drawing Olympiad (IDO)" gives IDO."""
+	match = re.search(r"\(([^()]+)\)\s*$", subject_name or "")
+	return match.group(1).strip().upper() if match else ""
+
+
+def get_subjects_by_code():
+	"""{exam code: School Subject} of the ITO subjects, from their abbreviations."""
+	return {
+		row.abbr.strip().upper(): row.name
+		for row in frappe.get_all(
+			"School Subject",
+			filters={"little_champ": 0, "abbr": ["is", "set"]},
+			fields=["name", "abbr"],
+			order_by="creation desc",
+		)
+	}
+
+
+def canonical_subject(subject_name, subject_by_code=None):
+	"""The School Subject for a name that may be written with its code: "Drawing Olympiad (IDO)" is
+	International Drawing Olympiad. Without this, the short name was created as a second subject."""
+	code = _code_in_brackets(subject_name)
+	if not code:
+		return subject_name
+	return (get_subjects_by_code() if subject_by_code is None else subject_by_code).get(code) or subject_name
+
+
 def resolve_school_subject_name(subject_key):
 	"""
 	Dynamically resolve any raw subject key/slug/code to the canonical School Subject name in ERPNext.
@@ -49,7 +77,7 @@ def resolve_school_subject_name(subject_key):
 	if not subject_key:
 		return subject_key
 
-	raw_key = str(subject_key).strip()
+	raw_key = canonical_subject(str(subject_key).strip())
 
 	# 1. Direct match
 	if frappe.db.exists("School Subject", raw_key):
@@ -783,26 +811,12 @@ def create_or_update_teachers(coordinators, customer_name, skipped=None):
 	"""
 	customer = frappe.get_doc("Customer", customer_name)
 
-	subject_map = {
-		"iso": "Science Olympiad (ISO)",
-		"imo": "Maths Olympiad (IMO)",
-		"eio": "English Olympiad (EIO)",
-		"gkio": "General Knowledge Olympiad (GKIO)",
-		"ico": "Computer Olympiad (ICO)",
-		"ido": "Drawing Olympiad (IDO)",
-		"neso": "Essay Olympiad (NESO)",
-		"nsso": "Social Studies Olympiad (NSSO)",
-		"nho": "Hindi Olympiad (NHO)",
-		"nlro": "Logical Reasoning Olympiad (NLRO)",
-		"cio": "Commerce Olympiad (CIO)"
-	}
+	subject_by_code = get_subjects_by_code()
 
 	if skipped is None:
 		# The portal path creates missing subjects. The bulk import (skipped given) never creates
 		# masters: a School Subject needs an abbreviation, and creating one by name only fails.
 		ensure_subject_exists("Principal")
-		for subject_name in subject_map.values():
-			ensure_subject_exists(subject_name)
 
 	# Old rows are removed when customer.save() runs
 	customer.set("custom_school_teacher_details", [])
@@ -821,14 +835,11 @@ def create_or_update_teachers(coordinators, customer_name, skipped=None):
 		elif "overall" in role_text.lower() or "overall" in role_key.lower():
 			subject = "Overall Coordinator"
 		else:
-			for code, sub_name in subject_map.items():
-				if f"({code.upper()})" in role_text:
-					subject = sub_name
-					break
-			if not subject and role_text.endswith(" In-charge"):
-				subject = role_text[:-10].strip()
-			if not subject:
-				subject = subject_map.get(role_key)
+			if role_text.endswith(" In-charge"):
+				role_text = role_text[:-10].strip()
+				subject = canonical_subject(role_text, subject_by_code)
+			else:
+				subject = subject_by_code.get(_code_in_brackets(role_text)) or subject_by_code.get(role_key.upper())
 
 		if not subject:
 			subject = role_text or "Other"
@@ -6133,6 +6144,7 @@ def create_or_update_wof_coordinators(coordinators, customer_name):
 		else:
 			subject = role_text
 
+		subject = canonical_subject(subject)
 		if subject and not frappe.db.exists("School Subject", subject):
 			ensure_subject_exists(subject)
 
