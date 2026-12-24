@@ -43,6 +43,11 @@ def get_little_champ_exam_dates(doc):
                     -> Yearly Exam Date CT.tg_date_1/2/3
                 -> Exam Summary CT.slot_date  (per class + subject)
     """
+    # Round 2 has one date per exam for every school.
+    round_2_exams = doc.get("round_2_exams")
+    if round_2_exams is not None:
+        return {code: _format_date(round_2_exams.get(code)) for code in LITTLE_CHAMP_CODES}
+
     school = doc.get("school")
     student_class = str(doc.get("class") or "")
 

@@ -4,15 +4,20 @@
  "doctype": "DocType",
  "engine": "InnoDB",
  "field_order": [
+  "open_section",
   "enabled",
-  "academic_year",
   "column_break_1",
+  "lc_enabled",
+  "year_section",
+  "academic_year",
+  "ito_section",
   "fee_item",
+  "column_break_ito",
   "free_subject_every",
   "dates_section",
   "registration_opens_on",
-  "application_deadline",
   "column_break_2",
+  "application_deadline",
   "review_window_deadline",
   "subjects_section",
   "subjects",
@@ -22,6 +27,19 @@
   "guide_offer",
   "column_break_4",
   "paper_offer",
+  "lc_section",
+  "lc_fee_item",
+  "lc_dates_section",
+  "lc_registration_opens_on",
+  "column_break_lc_dates",
+  "lc_application_deadline",
+  "lc_review_window_deadline",
+  "lc_subjects_section",
+  "lc_subjects",
+  "lc_books_section",
+  "lc_text_book_offer",
+  "column_break_lc_2",
+  "lc_work_book_offer",
   "own_books_section",
   "fill_books",
   "books",
@@ -32,30 +50,56 @@
  ],
  "fields": [
   {
-   "fieldname": "enabled",
-   "fieldtype": "Check",
-   "label": "Open Round 2 Registration",
-   "default": "0",
-   "description": "Schools with qualified students see Round 2 Registration in the portal once this is ticked. Tick it after the Round 1 results are uploaded."
+   "fieldname": "open_section",
+   "fieldtype": "Section Break",
+   "label": "Open Round 2",
+   "description": "Each switch works on its own. Switching one off hides Round 2 registration, books and hall tickets from those schools. To only stop new registrations, use the Application Deadline."
   },
   {
-   "fieldname": "academic_year",
-   "fieldtype": "Link",
-   "label": "Academic Year",
-   "options": "School Academic Year",
-   "mandatory_depends_on": "eval:doc.enabled"
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Open for ITO Schools",
+   "default": "0",
+   "description": "Tick after the ITO Round 1 results are uploaded."
   },
   {
    "fieldname": "column_break_1",
    "fieldtype": "Column Break"
   },
   {
+   "fieldname": "lc_enabled",
+   "fieldtype": "Check",
+   "label": "Open for Little Champ Schools",
+   "default": "0",
+   "description": "Tick after the Little Champ Round 1 results are uploaded."
+  },
+  {
+   "fieldname": "year_section",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "academic_year",
+   "fieldtype": "Link",
+   "label": "Academic Year",
+   "options": "School Academic Year",
+   "mandatory_depends_on": "eval:doc.enabled || doc.lc_enabled"
+  },
+  {
+   "fieldname": "ito_section",
+   "fieldtype": "Section Break",
+   "label": "ITO Schools"
+  },
+  {
    "fieldname": "fee_item",
    "fieldtype": "Link",
-   "label": "Round 2 Fee Item",
+   "label": "ITO Round 2 Fee Item",
    "options": "Item",
    "mandatory_depends_on": "eval:doc.enabled",
    "description": "An Item used only for Round 2, with its price in Standard Selling. Do not use the Round 1 registration item."
+  },
+  {
+   "fieldname": "column_break_ito",
+   "fieldtype": "Column Break"
   },
   {
    "fieldname": "free_subject_every",
@@ -68,24 +112,24 @@
   {
    "fieldname": "dates_section",
    "fieldtype": "Section Break",
-   "label": "Dates for All Schools",
+   "label": "ITO Dates",
    "description": "A school can have its own dates: fill the Round 2 fields on its Customer record."
   },
   {
    "fieldname": "registration_opens_on",
    "fieldtype": "Date",
    "label": "Registration Opens On",
-   "description": "Leave empty to open as soon as Round 2 is ticked open"
+   "description": "Leave empty to open as soon as the switch is ticked"
+  },
+  {
+   "fieldname": "column_break_2",
+   "fieldtype": "Column Break"
   },
   {
    "fieldname": "application_deadline",
    "fieldtype": "Date",
    "label": "Application Deadline",
    "mandatory_depends_on": "eval:doc.enabled"
-  },
-  {
-   "fieldname": "column_break_2",
-   "fieldtype": "Column Break"
   },
   {
    "fieldname": "review_window_deadline",
@@ -96,7 +140,7 @@
   {
    "fieldname": "subjects_section",
    "fieldtype": "Section Break",
-   "label": "Subjects and Exam Dates",
+   "label": "ITO Subjects and Exam Dates",
    "description": "Only these subjects can be taken in Round 2."
   },
   {
@@ -109,7 +153,7 @@
   {
    "fieldname": "books_section",
    "fieldtype": "Section Break",
-   "label": "Books Schools Can Order",
+   "label": "Books ITO Schools Can Order",
    "description": "Choose what the Round 2 Books page shows. A book you do not offer disappears from the page."
   },
   {
@@ -142,10 +186,87 @@
    "default": "Separate Round 2 Book"
   },
   {
+   "fieldname": "lc_section",
+   "fieldtype": "Section Break",
+   "label": "Little Champ Schools",
+   "description": "Nursery, Junior KG and Senior KG. There are no free subjects."
+  },
+  {
+   "fieldname": "lc_fee_item",
+   "fieldtype": "Link",
+   "label": "Little Champ Round 2 Fee Item",
+   "options": "Item",
+   "mandatory_depends_on": "eval:doc.lc_enabled",
+   "description": "An Item used only for Round 2, with its price in Standard Selling. Do not use the Round 1 registration item."
+  },
+  {
+   "fieldname": "lc_dates_section",
+   "fieldtype": "Section Break",
+   "label": "Little Champ Dates",
+   "description": "A school can have its own dates: fill the Round 2 fields on its Customer record."
+  },
+  {
+   "fieldname": "lc_registration_opens_on",
+   "fieldtype": "Date",
+   "label": "Registration Opens On",
+   "description": "Leave empty to open as soon as the switch is ticked"
+  },
+  {
+   "fieldname": "column_break_lc_dates",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "lc_application_deadline",
+   "fieldtype": "Date",
+   "label": "Application Deadline",
+   "mandatory_depends_on": "eval:doc.lc_enabled"
+  },
+  {
+   "fieldname": "lc_review_window_deadline",
+   "fieldtype": "Date",
+   "label": "Review Window Deadline",
+   "description": "After the deadline, schools can still correct contact details and student names until this day"
+  },
+  {
+   "fieldname": "lc_subjects_section",
+   "fieldtype": "Section Break",
+   "hide_border": 1
+  },
+  {
+   "fieldname": "lc_subjects",
+   "fieldtype": "Table",
+   "label": "Little Champ Subjects and Exam Dates",
+   "options": "Round 2 Subject",
+   "mandatory_depends_on": "eval:doc.lc_enabled"
+  },
+  {
+   "fieldname": "lc_books_section",
+   "fieldtype": "Section Break",
+   "label": "Books Little Champ Schools Can Order"
+  },
+  {
+   "fieldname": "lc_text_book_offer",
+   "label": "Text Book",
+   "fieldtype": "Select",
+   "options": "Do Not Offer\nSame Book as Round 1\nSeparate Round 2 Book",
+   "default": "Do Not Offer"
+  },
+  {
+   "fieldname": "column_break_lc_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "lc_work_book_offer",
+   "label": "Work Book",
+   "fieldtype": "Select",
+   "options": "Do Not Offer\nSame Book as Round 1\nSeparate Round 2 Book",
+   "default": "Do Not Offer"
+  },
+  {
    "fieldname": "own_books_section",
    "fieldtype": "Section Break",
    "label": "Separate Round 2 Books",
-   "depends_on": "eval:doc.workbook_offer==\"Separate Round 2 Book\" || doc.guide_offer==\"Separate Round 2 Book\" || doc.paper_offer==\"Separate Round 2 Book\"",
+   "depends_on": "eval:[doc.workbook_offer, doc.guide_offer, doc.paper_offer, doc.lc_text_book_offer, doc.lc_work_book_offer].includes(\"Separate Round 2 Book\")",
    "description": "One row for each subject and class. Use Fill Books to add them all at once."
   },
   {
@@ -183,7 +304,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-23 18:00:00.000000",
+ "modified": "2026-12-24 13:00:00.000000",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "Round 2 Settings",

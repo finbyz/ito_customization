@@ -12,6 +12,7 @@ from ito_customization.ito_customization.round_two import (
     keep_offered_books,
     require_submitted_registration,
 )
+from ito_customization.ito_customization.school_student_list import get_session_school, is_little_champ_school
 
 def ensure_subject_exists(subject_name):
     """Create a School Subject if it doesn't exist"""
@@ -92,7 +93,11 @@ def save_books_order(registration_data):
         frappe.flags.ignore_permissions = True
 
         try:
-            customer = create_or_update_customer_books_order(school_info)
+            # Round 2 always belongs to the logged-in school: another school can have the same name.
+            is_round_2 = data.get("round") == ROUND_2
+            customer = create_or_update_customer_books_order(
+                school_info, get_session_school().name if is_round_2 else None
+            )
 
             create_or_update_address(customer, school_info)
 
@@ -110,10 +115,10 @@ def save_books_order(registration_data):
 
             books_selection = data.get("books_selection", [])
             is_submitted = bool(data.get("submitted", False))
-            round_name = ROUND_2 if data.get("round") == ROUND_2 else ROUND_1
+            round_name = ROUND_2 if is_round_2 else ROUND_1
             if round_name == ROUND_2:
                 require_submitted_registration(customer)
-                books_selection = keep_offered_books(books_selection)
+                books_selection = keep_offered_books(books_selection, customer)
 
             if books_selection:
                 create_or_update_books_selection(
@@ -173,6 +178,8 @@ def create_or_update_books_selection(
             cint(row.get("practice_workbook_110"))
             or cint(row.get("student_guide_220"))
             or cint(row.get("prev_year_paper_160"))
+            or cint(row.get("text_book"))
+            or cint(row.get("work_book"))
         ):
             continue
 
@@ -184,6 +191,8 @@ def create_or_update_books_selection(
                 "practice_workbook_110": cint(row.get("practice_workbook_110")),
                 "student_guide_220": cint(row.get("student_guide_220")),
                 "prev_year_paper_160": cint(row.get("prev_year_paper_160")),
+                "text_book": cint(row.get("text_book")),
+                "work_book": cint(row.get("work_book")),
             }
         )
 
@@ -207,13 +216,13 @@ def create_or_update_books_selection(
     return books_doc.name
 
 
-def create_or_update_customer_books_order(school_info):
+def create_or_update_customer_books_order(school_info, customer_name=None):
     school_name = school_info.get("school_name")
 
     if not school_name:
         frappe.throw("School Name is mandatory")
 
-    existing = frappe.db.exists(
+    existing = customer_name or frappe.db.exists(
         "Customer",
         {"customer_name": school_name}
     )
@@ -229,7 +238,7 @@ def create_or_update_customer_books_order(school_info):
         customer.customer_type = "Company"
 
     # Existing ITO School Code
-    if hasattr(customer, "custom_ito_school_code"):
+    if hasattr(customer, "custom_ito_school_code") and not customer.get("custom_is_little_champ"):
         customer.custom_ito_school_code = school_info.get(
             "ito_school_code"
         )
@@ -549,9 +558,6 @@ def get_books_order_subjects(round_name=None):
     if frappe.session.user == "Guest":
         return []
 
-    if round_name == ROUND_2:
-        return get_books()
-
     customer_name = frappe.db.get_value(
         "Portal User",
         {
@@ -559,6 +565,9 @@ def get_books_order_subjects(round_name=None):
         },
         "parent"
     )
+
+    if round_name == ROUND_2:
+        return get_books(little_champ=bool(customer_name) and is_little_champ_school(customer_name))
 
     if not customer_name:
         return []

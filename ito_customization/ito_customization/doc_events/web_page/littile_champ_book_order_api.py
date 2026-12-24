@@ -842,7 +842,9 @@ def create_or_update_books_selection(
     books_name = frappe.db.get_value(
         "Study Material Order",
         {
-            "customer": customer_name
+            "customer": customer_name,
+            # The Round 2 order is kept apart.
+            "round": ["!=", ROUND_2]
         }
     )
 
@@ -1230,7 +1232,8 @@ def get_customer_from_session_user():
     bs_name = frappe.db.get_value(
         "Study Material Order",
         {
-            "customer": customer.name
+            "customer": customer.name,
+            "round": ["!=", ROUND_2]
         }
     )
 
@@ -1596,7 +1599,7 @@ def create_sales_order_from_books_order(order_data, customer=None, round_name=No
 
         if round_name == ROUND_2:
             require_submitted_registration(customer_name)
-            check_book_items(data)
+            check_book_items(data, customer_name)
 
         # -----------------------------------
         # Filter Valid Items
@@ -1790,7 +1793,7 @@ def submit_little_champ_books_order(
             if not isinstance(trans_items, list) or not trans_items:
                 frappe.throw(_("Please select books before submitting the order."))
             if sales_order_doc.custom_round == ROUND_2:
-                check_book_items(trans_items)
+                check_book_items(trans_items, customer)
 
             warehouse = _get_delivery_warehouse(sales_order_doc.company)
             sales_order_doc.set("items", [])
@@ -2056,7 +2059,7 @@ def initiate_little_champ_books_order_payment(
             }
 
         if sales_order_doc.custom_round == ROUND_2:
-            check_book_items(trans_items)
+            check_book_items(trans_items, sales_order_doc.customer)
 
         # Rebuild SO items to exactly match what the frontend sent
         sales_order_doc.set("items", [])

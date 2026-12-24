@@ -1,4 +1,4 @@
-"""Round 2 registration of ITO schools.
+"""Round 2 registration of ITO and Little Champ schools.
 
 Round 2 has no student upload of its own: the students come from the uploaded Results. A student who
 qualified has the subject ticked on the Round 1 row of their Result, and only the uploaded file sets that
@@ -7,6 +7,9 @@ tick. The Round 2 rows of a Result hold Round 2 marks and are not used here.
 - Round 2 Settings: opens the round, and holds its subjects, exam dates, deadlines and fee item.
   A school's Round 2 dates on the Customer win over the dates in the settings.
 - Round 2 Registration: one per school and year, with one row per student and subject taken.
+
+A Little Champ school goes through the same steps with its own subjects, fee item, books (Text Book and Work
+Book) and hall ticket. `little_champ` in this file picks between the two sets in Round 2 Settings.
 
 The browser only says which students and subjects are taken. What a student may take, what the fee is
 and what is already paid are worked out here. Round 2 invoices carry custom_round and
@@ -32,8 +35,9 @@ SETTINGS = "Round 2 Settings"
 REGISTRATION = "Round 2 Registration"
 ROUND_1 = "Round 1"
 ROUND_2 = "Round 2"
-# Round 2 fees go to the same Razorpay account as the ITO registration fee.
+# Round 2 fees go to the same Razorpay account as the school's Round 1 registration fee.
 PAYMENT_PAGE = "ITO Registration"
+LITTLE_CHAMP_PAYMENT_PAGE = "Little Champ Registration"
 ONLINE_MODE = "Pay Online (Razorpay)"
 
 ROLL_HEADERS = {"rollno", "rollnumber", "roll"}
@@ -47,10 +51,12 @@ BOOK_TYPES = {
 	"practice_workbook_110": ("Practice Workbook", "workbook_offer"),
 	"student_guide_220": ("Student Guide", "guide_offer"),
 	"prev_year_paper_160": ("Previous Year Paper", "paper_offer"),
+	"text_book": ("Text Book", "lc_text_book_offer"),
+	"work_book": ("Work Book", "lc_work_book_offer"),
 }
-# Item attributes of the book items that are variants of an Item Template.
-SUBJECT_ATTRIBUTE = "ITO Subject"
-CLASS_ATTRIBUTE = "ITO Class"
+LITTLE_CHAMP_BOOKS = ("text_book", "work_book")
+# Item attributes of the book items that are variants of an Item Template: (subject, class, is Little Champ).
+BOOK_ATTRIBUTES = (("ITO Subject", "ITO Class", False), ("LC Subject", "LC Class", True))
 
 
 # --------------------------------------------------------------------------------------------------
@@ -64,10 +70,15 @@ def subject_code(subject, abbr=None):
 	return (abbr or (in_name.group(1) if in_name else "") or subject or "").strip().upper()
 
 
-def get_subjects(settings=None):
+def get_book_fields(little_champ=False):
+	return [field for field in BOOK_TYPES if (field in LITTLE_CHAMP_BOOKS) == bool(little_champ)]
+
+
+def get_subjects(settings=None, little_champ=False):
 	"""Round 2 subjects as {name, abbr, exam_date}, in the order of the settings."""
 	settings = settings or frappe.get_cached_doc(SETTINGS)
-	names = [row.subject for row in settings.subjects]
+	rows = settings.get("lc_subjects" if little_champ else "subjects") or []
+	names = [row.subject for row in rows]
 	if not names:
 		return []
 	abbrs = dict(
@@ -79,22 +90,25 @@ def get_subjects(settings=None):
 			"abbr": subject_code(row.subject, abbrs.get(row.subject)),
 			"exam_date": str(row.exam_date) if row.exam_date else None,
 		}
-		for row in settings.subjects
+		for row in rows
 	]
 
 
-def get_subject_names(abbrs):
+def get_subject_names(abbrs, little_champ=False):
 	"""{School Subject: exam code} for the codes. "Maths Olympiad (IMO)" and "International Maths Olympiad"
 	are both IMO, and results may carry either name."""
 	codes = {
 		row.name: subject_code(row.name, row.abbr)
-		for row in frappe.get_all("School Subject", filters={"little_champ": 0}, fields=["name", "abbr"])
+		for row in frappe.get_all("School Subject", filters={"little_champ": cint(little_champ)}, fields=["name", "abbr"])
 	}
 	return {name: code for name, code in codes.items() if code in abbrs}
 
 
-def is_ito_school(school):
-	return not (school.is_wof or school.is_lc or cint(school.get("is_chitrakala")))
+def has_round_2(school):
+	"""ITO and Little Champ schools have a switch each in Round 2 Settings. WOF and Chitrakala have no Round 2."""
+	if school.is_wof or cint(school.get("is_chitrakala")):
+		return False
+	return bool(cint(frappe.get_cached_doc(SETTINGS).get("lc_enabled" if school.is_lc else "enabled")))
 
 
 def get_school():
@@ -122,7 +136,7 @@ def get_window(school):
 	settings = frappe.get_cached_doc(SETTINGS)
 
 	def date_of(own, common):
-		value = school.get(own) or settings.get(common)
+		value = school.get(own) or settings.get(f"lc_{common}" if school.is_lc else common)
 		return getdate(value) if value else None
 
 	opens = date_of("custom_round_2_opens_on", "registration_opens_on")
@@ -131,8 +145,7 @@ def get_window(school):
 	today = getdate(nowdate())
 
 	if (
-		not cint(settings.enabled)
-		or not is_ito_school(school)
+		not has_round_2(school)
 		or year_key(settings.academic_year) != year_key(school.academic_year)
 	):
 		state = "off"
@@ -201,8 +214,8 @@ def get_qualified_students(school, subjects=None):
 
 	Each student has `qualified`: {abbr: Round 1 score}.
 	"""
-	subjects = get_subjects() if subjects is None else subjects
-	abbr_of = get_subject_names({subject["abbr"] for subject in subjects})
+	subjects = get_subjects(little_champ=school.is_lc) if subjects is None else subjects
+	abbr_of = get_subject_names({subject["abbr"] for subject in subjects}, school.is_lc)
 	if not abbr_of:
 		return []
 
@@ -314,12 +327,17 @@ def get_invoices(registration):
 	return invoices
 
 
+def get_free_every(little_champ):
+	"""Little Champ has no free subjects, as in Round 1."""
+	return 0 if little_champ else cint(frappe.get_cached_doc(SETTINGS).free_subject_every)
+
+
 def set_totals(doc):
 	"""Counts, fee entries and payment status of a registration, from its rows and its invoices."""
 	per_student = defaultdict(int)
 	for row in doc.students:
 		per_student[row.result] += 1
-	every = cint(frappe.get_cached_doc(SETTINGS).free_subject_every)
+	every = get_free_every(ssl.is_little_champ_school(doc.customer))
 
 	doc.total_students = len(per_student)
 	doc.total_entries = len(doc.students)
@@ -346,18 +364,22 @@ def set_totals(doc):
 			row.fee_covered = 1 if covered else 0
 
 
-def get_fee_item():
+def get_payment_page(little_champ):
+	return LITTLE_CHAMP_PAYMENT_PAGE if little_champ else PAYMENT_PAGE
+
+
+def get_fee_item(little_champ=False):
 	"""The Round 2 fee item. Never falls back to the Round 1 item: that would mix the two fees."""
-	item = frappe.get_cached_doc(SETTINGS).fee_item
+	item = frappe.get_cached_doc(SETTINGS).get("lc_fee_item" if little_champ else "fee_item")
 	if not item or not frappe.db.exists("Item", {"name": item, "disabled": 0}):
 		frappe.throw(_("The Round 2 fee is not set up yet. Please contact the ITO team."))
 	return item
 
 
-def get_fee_rate(currency):
+def get_fee_rate(currency, little_champ=False):
 	price = frappe.db.get_value(
 		"Item Price",
-		{"item_code": get_fee_item(), "selling": 1, "currency": currency},
+		{"item_code": get_fee_item(little_champ), "selling": 1, "currency": currency},
 		"price_list_rate",
 		order_by="modified desc",
 	)
@@ -374,7 +396,7 @@ def get_fee_summary(school, doc):
 	"""What the payment step shows. A missing fee setup is reported as text, so the list still opens."""
 	currency = get_currency(school)
 	try:
-		rate, problem = get_fee_rate(currency), None
+		rate, problem = get_fee_rate(currency, school.is_lc), None
 	except frappe.ValidationError as e:
 		frappe.clear_last_message()
 		rate, problem = 0, str(e)
@@ -383,7 +405,7 @@ def get_fee_summary(school, doc):
 		"rate": rate,
 		"currency": currency,
 		"problem": problem,
-		"free_every": cint(frappe.get_cached_doc(SETTINGS).free_subject_every),
+		"free_every": get_free_every(school.is_lc),
 		"total_entries": doc.total_entries if doc else 0,
 		"free_entries": doc.free_entries if doc else 0,
 		"fee_entries": doc.fee_entries if doc else 0,
@@ -408,7 +430,7 @@ def get_fee_summary(school, doc):
 def build_invoice(invoice, school, doc, company, entries, rate, currency):
 	from erpnext.accounts.party import find_party_account
 
-	item = get_fee_item()
+	item = get_fee_item(school.is_lc)
 	company_values = frappe.db.get_value(
 		"Company", company, ["default_income_account", "default_expense_account", "cost_center"], as_dict=True
 	)
@@ -454,17 +476,17 @@ def report_offline_payment(school, doc, payment):
 	if mode not in PAYMENT_MODES:
 		frappe.throw(_("Choose how you paid."))
 	details = frappe.parse_json(payment.get("payment_details")) or {}
-	company = get_settings_for_page(PAYMENT_PAGE).company
+	company = get_settings_for_page(get_payment_page(school.is_lc)).company
 	currency = get_currency(school)
-	rate = get_fee_rate(currency)
+	rate = get_fee_rate(currency, school.is_lc)
 	amount_paid = _validate_payment(details, mode, flt(doc.due_entries * rate, 2))
-	if _find_manual_invoice(school.name, company, get_fee_item(), mode, details):
+	if _find_manual_invoice(school.name, company, get_fee_item(school.is_lc), mode, details):
 		frappe.throw(_("This payment reference is already used by another invoice."))
 
 	invoice = frappe.new_doc("Sales Invoice")
 	build_invoice(invoice, school, doc, company, doc.due_entries, rate, currency)
 	_set_payment_fields(invoice, mode, details, amount_paid)
-	with billing_access(school.name, company, [get_fee_item()]):
+	with billing_access(school.name, company, [get_fee_item(school.is_lc)]):
 		invoice.insert(ignore_permissions=True)
 	return invoice.name
 
@@ -513,7 +535,7 @@ def get_menu_state():
 	submitted = status == "Submitted"
 	return {
 		"registration": bool(status or get_qualified_students(school)),
-		"books": submitted and bool(get_book_offers()),
+		"books": submitted and bool(get_book_offers(little_champ=school.is_lc)),
 		"hall_tickets": submitted,
 	}
 
@@ -527,7 +549,7 @@ def get_state():
 		"window": window,
 		"school": {
 			"name": school.customer_name,
-			"code": school.custom_ito_school_code or school.name,
+			"code": (school.custom_school_code if school.is_lc else school.custom_ito_school_code) or school.name,
 			"academic_year": school.academic_year,
 		},
 		"subjects": [],
@@ -537,7 +559,7 @@ def get_state():
 		return state
 
 	doc = get_registration(school)
-	subjects = get_subjects()
+	subjects = get_subjects(little_champ=school.is_lc)
 	saved = defaultdict(dict)
 	names = {}
 	for row in doc.students if doc else []:
@@ -581,7 +603,7 @@ def apply_selection(doc, school, selection):
 	if not isinstance(selection, dict):
 		frappe.throw(_("The selected students could not be read."))
 
-	subject_of = {subject["abbr"]: subject["name"] for subject in get_subjects()}
+	subject_of = {subject["abbr"]: subject["name"] for subject in get_subjects(little_champ=school.is_lc)}
 	students = {student["result"]: student for student in get_qualified_students(school)}
 	existing = {(row.result, row.abbr): row for row in doc.students}
 	names = {row.result: row.student_name for row in doc.students}
@@ -732,12 +754,12 @@ def initiate_payment():
 	if get_currency(school) != "INR":
 		frappe.throw(_("Online payment is available in rupees only. Please choose another payment mode."))
 
-	rate = get_fee_rate("INR")
-	company = get_settings_for_page(PAYMENT_PAGE).company
+	rate = get_fee_rate("INR", school.is_lc)
+	company = get_settings_for_page(get_payment_page(school.is_lc)).company
 	unpaid = next(
 		(i for i in get_invoices(doc.name) if i.custom_payment_mode == ONLINE_MODE and not i.paid), None
 	)
-	with billing_access(school.name, company, [get_fee_item()]):
+	with billing_access(school.name, company, [get_fee_item(school.is_lc)]):
 		if unpaid and unpaid.docstatus == 1:
 			if unpaid.entries != doc.due_entries or flt(unpaid.outstanding_amount) != flt(unpaid.grand_total):
 				frappe.throw(
@@ -752,7 +774,7 @@ def initiate_payment():
 			invoice.custom_amount = flt(doc.due_entries * rate, 2)
 			invoice.save(ignore_permissions=True)
 		result = create_payment_for_sales_invoice(
-			sales_invoice=invoice.name, amount=flt(invoice.outstanding_amount), page=PAYMENT_PAGE
+			sales_invoice=invoice.name, amount=flt(invoice.outstanding_amount), page=get_payment_page(school.is_lc)
 		)
 
 	token = parse_qs(urlparse(result["checkout_url"]).query).get("token", [None])[0]
@@ -773,8 +795,8 @@ def confirm_payment(
 	from ito_customization.ito_customization.registration_payment import confirm_registration_fee_payment
 
 	school = get_school()
-	settings = get_settings_for_page(PAYMENT_PAGE)
-	with billing_access(school.name, settings.company, [get_fee_item()], [settings.payment_account]):
+	settings = get_settings_for_page(get_payment_page(school.is_lc))
+	with billing_access(school.name, settings.company, [get_fee_item(school.is_lc)], [settings.payment_account]):
 		result = confirm_registration_fee_payment(
 			integration_request, razorpay_payment_id, razorpay_order_id, razorpay_signature
 		)
@@ -965,10 +987,10 @@ def parse_upload(rows, state):
 # --------------------------------------------------------------------------------------------------
 
 
-def get_book_offers(settings=None):
+def get_book_offers(settings=None, little_champ=False):
 	"""{book field: how it is offered} for the books Round 2 offers."""
 	settings = settings or frappe.get_cached_doc(SETTINGS)
-	offers = {field: settings.get(setting) for field, (_label, setting) in BOOK_TYPES.items()}
+	offers = {field: settings.get(BOOK_TYPES[field][1]) for field in get_book_fields(little_champ)}
 	return {field: offer for field, offer in offers.items() if offer in (SAME_BOOK, OWN_BOOK)}
 
 
@@ -986,15 +1008,18 @@ def get_item_prices(items):
 	return {row.item_code: flt(row.price_list_rate) for row in prices if flt(row.price_list_rate) > 0}
 
 
-def get_books(settings=None):
+def get_books(settings=None, little_champ=False):
 	"""The books schools can order for Round 2: per subject, each book type with its classes, items and prices.
 
 	"Same Book as Round 1" reads the books of the School Subject. "Separate Round 2 Book" reads only the rows
 	of the settings, so a missing Round 2 book is never replaced by the Round 1 one.
 	"""
 	settings = settings or frappe.get_cached_doc(SETTINGS)
-	offers = get_book_offers(settings)
-	books = {subject["name"]: {field: [] for field in BOOK_TYPES} for subject in get_subjects(settings)}
+	offers = get_book_offers(settings, little_champ)
+	books = {
+		subject["name"]: {field: [] for field in get_book_fields(little_champ)}
+		for subject in get_subjects(settings, little_champ)
+	}
 	rows = []
 
 	same = [field for field, offer in offers.items() if offer == SAME_BOOK]
@@ -1022,10 +1047,14 @@ def get_books(settings=None):
 	return [{"subject": subject, **book_fields} for subject, book_fields in books.items()]
 
 
-def check_book_items(items):
-	"""An order may only hold books that Round 2 offers, at the price the school was shown."""
+def check_book_items(items, customer):
+	"""An order may only hold books that Round 2 offers the school, at the price the school was shown."""
+	little_champ = ssl.is_little_champ_school(customer)
 	prices = {
-		book["item"]: book["item_price"] for subject in get_books() for field in BOOK_TYPES for book in subject[field]
+		book["item"]: book["item_price"]
+		for subject in get_books(little_champ=little_champ)
+		for field in get_book_fields(little_champ)
+		for book in subject[field]
 	}
 	for row in items or []:
 		if row.get("item") and flt(row.get("qty")) > 0 and prices.get(row["item"]) != flt(row.get("rate")):
@@ -1036,12 +1065,13 @@ def check_book_items(items):
 			)
 
 
-def keep_offered_books(selection):
-	"""The saved quantities without the books that Round 2 does not offer."""
+def keep_offered_books(selection, customer):
+	"""The saved quantities without the books that Round 2 does not offer the school."""
+	little_champ = ssl.is_little_champ_school(customer)
 	offered = {
 		(subject["subject"], book["class"], field)
-		for subject in get_books()
-		for field in BOOK_TYPES
+		for subject in get_books(little_champ=little_champ)
+		for field in get_book_fields(little_champ)
 		for book in subject[field]
 	}
 	kept = []
@@ -1059,24 +1089,31 @@ def keep_offered_books(selection):
 def get_books_preview():
 	"""For Round 2 Settings: the classes that have each book, per subject, as saved."""
 	frappe.has_permission(SETTINGS, "read", throw=True)
-	offers = get_book_offers()
+	preview = get_program_preview(False)
+	preview["little_champ"] = get_program_preview(True)
+	return preview
+
+
+def get_program_preview(little_champ):
+	fields = get_book_fields(little_champ)
+	offers = get_book_offers(little_champ=little_champ)
 	return {
-		"types": [{"label": label, "offer": offers.get(field)} for field, (label, _setting) in BOOK_TYPES.items()],
+		"types": [{"label": BOOK_TYPES[field][0], "offer": offers.get(field)} for field in fields],
 		"subjects": [
 			{
 				"subject": subject["subject"],
 				"classes": [
-					sorted({book["class"] for book in subject[field]}, key=lambda c: cint(c) or 99) for field in BOOK_TYPES
+					sorted({book["class"] for book in subject[field]}, key=ssl.class_sort_key) for field in fields
 				],
 			}
-			for subject in get_books()
+			for subject in get_books(little_champ=little_champ)
 		],
 	}
 
 
 def get_variant_books():
-	"""Book items made from an Item Template, as {name, subject code, class, kinds}. The kinds are the values
-	of the other attributes, such as "Pyqp - 2"."""
+	"""Book items made from an Item Template, as {name, subject code, class, kinds, little_champ}. The kinds are
+	the values of the other attributes, such as "Pyqp - 2" or "Work Book"."""
 	active = frappe.get_all("Item", filters={"variant_of": ["is", "set"], "disabled": 0}, pluck="name")
 	if not active:
 		return []
@@ -1087,20 +1124,22 @@ def get_variant_books():
 		fields=["parent", "attribute", "attribute_value"],
 	):
 		attributes[row.parent][row.attribute] = row.attribute_value
-	abbrs = dict(frappe.get_all("School Subject", fields=["name", "abbr"], as_list=True))
+	abbrs = {row.name.lower(): row.abbr for row in frappe.get_all("School Subject", fields=["name", "abbr"])}
 	books = []
 	for name in sorted(attributes):
 		values = attributes[name]
-		subject, class_name = values.pop(SUBJECT_ATTRIBUTE, None), values.pop(CLASS_ATTRIBUTE, None)
-		if subject and class_name:
-			books.append(
-				frappe._dict(
-					name=name,
-					code=subject_code(subject, abbrs.get(subject)),
-					class_name=class_name,
-					kinds=set(values.values()),
+		for subject_attribute, class_attribute, little_champ in BOOK_ATTRIBUTES:
+			subject, class_name = values.get(subject_attribute), values.get(class_attribute)
+			if subject and class_name:
+				books.append(
+					frappe._dict(
+						name=name,
+						code=subject_code(subject, abbrs.get(subject.lower())),
+						class_name=class_name,
+						kinds={v for k, v in values.items() if k not in (subject_attribute, class_attribute)},
+						little_champ=little_champ,
+					)
 				)
-			)
 	return books
 
 
@@ -1111,8 +1150,11 @@ def get_book_kinds():
 	counts = defaultdict(int)
 	for book in get_variant_books():
 		for kind in book.kinds:
-			counts[kind] += 1
-	return [{"kind": kind, "items": counts[kind]} for kind in sorted(counts)]
+			counts[(kind, book.little_champ)] += 1
+	return [
+		{"kind": kind, "items": counts[(kind, little_champ)], "little_champ": little_champ}
+		for kind, little_champ in sorted(counts)
+	]
 
 
 @frappe.whitelist()
@@ -1124,17 +1166,18 @@ def find_books(kind: str, subjects: str | list):
 		frappe.get_all("School Subject", filters={"name": ["in", subjects]}, fields=["name", "abbr"], as_list=True)
 	)
 	names = {subject_code(name, abbr): name for name, abbr in abbrs.items()}
-	classes = set(frappe.get_all("Class", filters={"little_champ": 0}, pluck="name"))
+	# Item attributes and lists differ in capitals, such as "Junior Kg" and "Junior KG".
+	classes = {name.lower(): name for name in frappe.get_all("Class", pluck="name")}
 	found = {}
 	for book in get_variant_books():
-		if kind in book.kinds and book.code in names and book.class_name in classes:
-			found.setdefault((names[book.code], book.class_name), book.name)
+		if kind in book.kinds and book.code in names and book.class_name.lower() in classes:
+			found.setdefault((names[book.code], classes[book.class_name.lower()]), book.name)
 	prices = get_item_prices(list(found.values()))
 	books = [
 		{"subject": subject, "class": class_name, "item": item, "item_price": prices.get(item, 0)}
 		for (subject, class_name), item in found.items()
 	]
-	books.sort(key=lambda row: (subjects.index(row["subject"]), cint(row["class"])))
+	books.sort(key=lambda row: (subjects.index(row["subject"]), ssl.class_sort_key(row["class"])))
 	with_books = {row["subject"] for row in books}
 	return {"books": books, "missing": [subject for subject in subjects if subject not in with_books]}
 
@@ -1173,7 +1216,7 @@ def get_books_state():
 		frappe.get_all(
 			"Books Selection CT",
 			filters={"parent": order[0].name, "parenttype": "Study Material Order"},
-			fields=["subject", "class_grade", "practice_workbook_110", "student_guide_220", "prev_year_paper_160"],
+			fields=["subject", "class_grade", *BOOK_TYPES],
 			order_by="idx asc",
 		)
 		if order
@@ -1182,13 +1225,13 @@ def get_books_state():
 	submitted = bool(order and order[0].is_submitted)
 	return {
 		"can_order": bool(doc and doc.status == "Submitted"),
-		"book_types": list(get_book_offers()),
+		"book_types": list(get_book_offers(little_champ=school.is_lc)),
 		"counts": [
 			{"subject": subject, "class": class_name, "students": count}
 			for (subject, class_name), count in counts.items()
 		],
 		# An open order follows the books offered now. A submitted one stays as it was ordered.
-		"books_selection": books if submitted else keep_offered_books(books),
+		"books_selection": books if submitted else keep_offered_books(books, school.name),
 		"submitted": submitted,
 	}
 
@@ -1200,10 +1243,13 @@ def get_books_state():
 
 def get_tickets(doc, class_name=None, results=None):
 	"""One ticket per registered student, shaped like the Registered Students record the design reads."""
+	little_champ = ssl.is_little_champ_school(doc.customer)
 	dates = {
-		subject["abbr"]: getdate(subject["exam_date"]) if subject["exam_date"] else None for subject in get_subjects()
+		subject["abbr"]: getdate(subject["exam_date"]) if subject["exam_date"] else None
+		for subject in get_subjects(little_champ=little_champ)
 	}
-	school_code = frappe.db.get_value("Customer", doc.customer, "custom_ito_school_code") or doc.customer
+	code_field = "custom_school_code" if little_champ else "custom_ito_school_code"
+	school_code = frappe.db.get_value("Customer", doc.customer, code_field) or doc.customer
 	tickets = {}
 	for row in doc.students:
 		if class_name and str(row.get("class")) != str(class_name):
@@ -1222,11 +1268,14 @@ def get_tickets(doc, class_name=None, results=None):
 				academic_year=doc.academic_year,
 				round_2_exams={},
 				round_2_subjects={},
+				subjects_registered=[],
 				**{"class": row.get("class")},
 			),
 		)
 		ticket.round_2_exams[row.abbr] = dates.get(row.abbr)
 		ticket.round_2_subjects[row.abbr] = row.subject
+		# The Little Champ design lists the exams from here.
+		ticket.subjects_registered.append(frappe._dict(subject=row.subject, abbr=row.abbr))
 	return sorted(
 		tickets.values(), key=lambda t: [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", (t.roll_no or t.name).lower())]
 	)
@@ -1242,7 +1291,7 @@ def get_hall_ticket_students(selected_class: str | None = None):
 	return {
 		"success": True,
 		"school": school.customer_name,
-		"program": "ito",
+		"program": "little_champ" if school.is_lc else "ito",
 		"classes": classes,
 		"students": [
 			{
@@ -1260,7 +1309,7 @@ def get_hall_ticket_students(selected_class: str | None = None):
 				"label": subject["name"],
 				"date": frappe.utils.formatdate(subject["exam_date"], "dd-mm-yyyy") if subject["exam_date"] else "",
 			}
-			for subject in get_subjects()
+			for subject in get_subjects(little_champ=school.is_lc)
 		],
 	}
 
@@ -1270,7 +1319,11 @@ def download_hall_tickets(
 	names: str | list | None = None, selected_class: str | None = None, registration: str | None = None
 ):
 	"""Round 2 tickets as one PDF. `registration` is for the desk; a school only ever gets its own."""
-	from ito_customization.ito_customization.doc_events.hall_ticket import DEFAULT_FORMAT, render_tickets
+	from ito_customization.ito_customization.doc_events.hall_ticket import (
+		DEFAULT_FORMAT,
+		LITTLE_CHAMP_FORMAT,
+		render_tickets,
+	)
 
 	if registration:
 		doc = frappe.get_doc(REGISTRATION, registration)
@@ -1284,4 +1337,5 @@ def download_hall_tickets(
 	tickets = get_tickets(doc, selected_class, results or None)
 	if not tickets:
 		frappe.throw(_("No students selected."))
-	render_tickets({DEFAULT_FORMAT: tickets}, label=_("Round 2"), filename="round-2-hall-tickets.pdf")
+	design = LITTLE_CHAMP_FORMAT if ssl.is_little_champ_school(doc.customer) else DEFAULT_FORMAT
+	render_tickets({design: tickets}, label=_("Round 2"), filename="round-2-hall-tickets.pdf")
