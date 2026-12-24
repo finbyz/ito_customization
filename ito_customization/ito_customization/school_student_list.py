@@ -95,7 +95,11 @@ def get_session_school() -> frappe._dict:
     customer = frappe.db.get_value("Portal User", {"user": frappe.session.user}, "parent")
     if not customer:
         frappe.throw(_("No school is linked to this user."), frappe.PermissionError)
+    return get_school_details(customer)
 
+
+def get_school_details(customer: str) -> frappe._dict:
+    """A school with its programme, academic year and dates. The caller has checked who may see it."""
     school = frappe.db.get_value(
         "Customer",
         customer,

@@ -151,7 +151,7 @@ def _safe_qty(value):
 		return 0
 	return min(qty, MAX_BOOK_QTY_PER_LINE)
 
-def _resolve_customer_via_token(token=None, customer=None, school_code=None):
+def _resolve_customer_via_token(token=None, customer=None, school_code=None, check_expiry=True):
 	"""
 	Resolves a Customer for a guest or logged-in caller.
 
@@ -159,6 +159,8 @@ def _resolve_customer_via_token(token=None, customer=None, school_code=None):
 	alone are never sufficient for a guest, since both are discoverable via
 	get_customer_info(). Logged-in callers may still resolve directly via
 	customer/school_code (desk usage, trusted internal calls).
+
+	A link expires with the Round 1 deadline. Round 2 passes check_expiry=False, since it has its own dates.
 
 	Returns (customer_name, error_dict). customer_name is None on failure,
 	in which case error_dict is a ready-to-return response payload.
@@ -181,7 +183,7 @@ def _resolve_customer_via_token(token=None, customer=None, school_code=None):
 			or frappe.db.get_value("Customer", {"custom_student_registration_link": ["like", f"%token={safe_token}"]}, "name")
 		)
 
-		if resolved_customer and frappe.db.has_column("Customer", TOKEN_EXPIRY_FIELD):
+		if check_expiry and resolved_customer and frappe.db.has_column("Customer", TOKEN_EXPIRY_FIELD):
 			expiry_val = frappe.db.get_value("Customer", resolved_customer, TOKEN_EXPIRY_FIELD)
 			if expiry_val and frappe.utils.now_datetime() > frappe.utils.get_datetime(expiry_val):
 				resolved_customer = None

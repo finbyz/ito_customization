@@ -11,6 +11,8 @@
   "status",
   "payment_status",
   "submitted_on",
+  "registration_source",
+  "student_result",
   "contact_section",
   "contact_name",
   "column_break_2",
@@ -87,6 +89,26 @@
    "fieldtype": "Datetime",
    "label": "Submitted On",
    "read_only": 1
+  },
+  {
+   "default": "School",
+   "fieldname": "registration_source",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Registered Through",
+   "options": "School\nStudent Portal Link",
+   "read_only": 1
+  },
+  {
+   "depends_on": "student_result",
+   "description": "The student who registered on the Student Portal link. The school's own registration has no student here.",
+   "fieldname": "student_result",
+   "fieldtype": "Link",
+   "label": "Student",
+   "options": "Result",
+   "read_only": 1,
+   "search_index": 1
   },
   {
    "fieldname": "contact_section",
@@ -187,7 +209,7 @@
    "link_fieldname": "custom_round_2_registration"
   }
  ],
- "modified": "2026-12-22 18:00:00.000000",
+ "modified": "2026-12-24 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "Round 2 Registration",

@@ -6,10 +6,15 @@ tick. The Round 2 rows of a Result hold Round 2 marks and are not used here.
 
 - Round 2 Settings: opens the round, and holds its subjects, exam dates, deadlines and fee item.
   A school's Round 2 dates on the Customer win over the dates in the settings.
-- Round 2 Registration: one per school and year, with one row per student and subject taken.
+- Round 2 Registration: one per school and year, with one row per student and subject taken, and one per
+  student who registered on the link.
 
 A Little Champ school goes through the same steps with its own subjects, fee item, books (Text Book and Work
 Book) and hall ticket. `little_champ` in this file picks between the two sets in Round 2 Settings.
+
+A student can also register alone, on the school's Student Portal link (round_two_student.py). That makes a
+Round 2 Registration of its own, with `student_result` set, billed and paid apart from the school's one. A
+subject is registered once: what the student paid for leaves the school's list, and the reverse.
 
 The browser only says which students and subjects are taken. What a student may take, what the fee is
 and what is already paid are worked out here. Round 2 invoices carry custom_round and
@@ -94,14 +99,14 @@ def get_subjects(settings=None, little_champ=False):
 	]
 
 
-def get_subject_names(abbrs, little_champ=False):
-	"""{School Subject: exam code} for the codes. "Maths Olympiad (IMO)" and "International Maths Olympiad"
+def get_subject_names(abbrs=None, little_champ=False):
+	"""{School Subject: exam code} for the codes, or for every subject. "Maths Olympiad (IMO)" and "International Maths Olympiad"
 	are both IMO, and results may carry either name."""
 	codes = {
 		row.name: subject_code(row.name, row.abbr)
 		for row in frappe.get_all("School Subject", filters={"little_champ": cint(little_champ)}, fields=["name", "abbr"])
 	}
-	return {name: code for name, code in codes.items() if code in abbrs}
+	return {name: code for name, code in codes.items() if abbrs is None or code in abbrs}
 
 
 def has_round_2(school):
@@ -111,9 +116,9 @@ def has_round_2(school):
 	return bool(cint(frappe.get_cached_doc(SETTINGS).get("lc_enabled" if school.is_lc else "enabled")))
 
 
-def get_school():
-	"""The logged-in school with its Round 2 dates."""
-	school = ssl.get_session_school()
+def get_school(customer=None):
+	"""The logged-in school with its Round 2 dates, or `customer` when the caller has checked access to it."""
+	school = ssl.get_school_details(customer) if customer else ssl.get_session_school()
 	school.update(
 		frappe.db.get_value(
 			"Customer",
@@ -248,10 +253,60 @@ def get_qualified_students(school, subjects=None):
 
 
 def get_registration_name(school):
-	for row in frappe.get_all(REGISTRATION, filters={"customer": school.name}, fields=["name", "academic_year"]):
+	"""The school's own registration, never one made by a student."""
+	for row in frappe.get_all(
+		REGISTRATION,
+		filters={"customer": school.name, "student_result": ["is", "not set"]},
+		fields=["name", "academic_year"],
+	):
 		if year_key(row.academic_year) == year_key(school.academic_year):
 			return row.name
 	return None
+
+
+def get_student_registrations(school, result=None):
+	"""Names of the registrations made by the school's students on the Student Portal link this year."""
+	return [
+		row.name
+		for row in frappe.get_all(
+			REGISTRATION,
+			filters={"customer": school.name, "student_result": result or ["is", "set"]},
+			fields=["name", "academic_year"],
+			order_by="creation asc",
+		)
+		if year_key(row.academic_year) == year_key(school.academic_year)
+	]
+
+
+def get_paid_by_students(school):
+	"""{Result: {exam code}} of the subjects that students registered and paid for themselves."""
+	names = get_student_registrations(school)
+	paid = defaultdict(set)
+	if names:
+		for row in frappe.get_all(
+			"Round 2 Registration Student",
+			filters={"parenttype": REGISTRATION, "parent": ["in", names], "fee_covered": 1},
+			fields=["result", "abbr"],
+		):
+			paid[row.result].add(row.abbr)
+	return paid
+
+
+def get_school_students(school, doc, subjects=None):
+	"""The qualified students as the school registers them: without the subjects a student already paid for,
+	which are listed under `by_student`."""
+	paid = get_paid_by_students(school)
+	covered = {(row.result, row.abbr) for row in doc.students if row.fee_covered} if doc else set()
+	students = get_qualified_students(school, subjects)
+	for student in students:
+		student["by_student"] = [
+			abbr
+			for abbr in student["qualified"]
+			if abbr in paid.get(student["result"], ()) and (student["result"], abbr) not in covered
+		]
+		for abbr in student["by_student"]:
+			del student["qualified"][abbr]
+	return students
 
 
 def get_registration(school, create=False):
@@ -491,6 +546,20 @@ def report_offline_payment(school, doc, payment):
 	return invoice.name
 
 
+def remove_from_school(doc):
+	"""A subject the student paid for leaves the school's list, unless the school paid for it as well."""
+	paid = {(row.result, row.abbr) for row in doc.students if row.fee_covered}
+	school = frappe._dict(name=doc.customer, academic_year=doc.academic_year)
+	name = get_registration_name(school) if paid else None
+	if not name:
+		return
+	registration = frappe.get_doc(REGISTRATION, name)
+	kept = [row for row in registration.students if row.fee_covered or (row.result, row.abbr) not in paid]
+	if len(kept) < len(registration.students):
+		registration.set("students", kept)
+		registration.save(ignore_permissions=True)
+
+
 def refresh_registration(name):
 	if name and frappe.db.exists(REGISTRATION, name):
 		frappe.get_doc(REGISTRATION, name).save(ignore_permissions=True)
@@ -536,7 +605,7 @@ def get_menu_state():
 	return {
 		"registration": bool(status or get_qualified_students(school)),
 		"books": submitted and bool(get_book_offers(little_champ=school.is_lc)),
-		"hall_tickets": submitted,
+		"hall_tickets": submitted or bool(get_paid_by_students(school)),
 	}
 
 
@@ -566,7 +635,7 @@ def get_state():
 		saved[row.result][row.abbr] = cint(row.fee_covered)
 		names[row.result] = row.student_name
 
-	students = get_qualified_students(school, subjects)
+	students = get_school_students(school, doc, subjects)
 	for student in students:
 		taken = saved.get(student["result"], {})
 		# Everyone is ticked until the school saves its own choice.
@@ -604,7 +673,7 @@ def apply_selection(doc, school, selection):
 		frappe.throw(_("The selected students could not be read."))
 
 	subject_of = {subject["abbr"]: subject["name"] for subject in get_subjects(little_champ=school.is_lc)}
-	students = {student["result"]: student for student in get_qualified_students(school)}
+	students = {student["result"]: student for student in get_school_students(school, doc)}
 	existing = {(row.result, row.abbr): row for row in doc.students}
 	names = {row.result: row.student_name for row in doc.students}
 
@@ -615,6 +684,8 @@ def apply_selection(doc, school, selection):
 	wanted = set()
 	for result, abbrs in selection.items():
 		for abbr in abbrs or []:
+			if abbr in students[result]["by_student"]:
+				continue  # The student paid for it on the link while this page was open.
 			if abbr not in students[result]["qualified"]:
 				frappe.throw(
 					_("{0} did not qualify in {1}.").format(students[result]["student_name"], frappe.bold(abbr))
@@ -736,17 +807,22 @@ def submit_registration(payment: str | dict | None = None):
 @frappe.whitelist(methods=["POST"])
 def initiate_payment():
 	"""Start a Razorpay checkout for the entries still to pay."""
+	school = get_school()
+	require_window(school, "open")
+	doc = get_registration(school)
+	if not doc or not doc.students:
+		frappe.throw(_("Select and save your students first."))
+	return start_payment(school, doc)
+
+
+def start_payment(school, doc):
+	"""The Razorpay checkout for what is due on a registration, of a school or of one student."""
 	from multi_company_razorpay.api import (
 		create_payment_for_sales_invoice,
 		get_checkout_context,
 		get_settings_for_page,
 	)
 
-	school = get_school()
-	require_window(school, "open")
-	doc = get_registration(school)
-	if not doc or not doc.students:
-		frappe.throw(_("Select and save your students first."))
 	doc.set_totals()
 	if not doc.due_entries:
 		doc.save(ignore_permissions=True)
@@ -827,6 +903,8 @@ def download_list():
 	sheet.title = "Round 2 Students"
 	sheet.append(["Roll No", "Student Name", "Class", *abbrs])
 	for student in state["students"]:
+		if not student["qualified"]:
+			continue  # Registered by the student in every subject.
 		sheet.append(
 			[
 				student["roll_no"],
@@ -949,6 +1027,8 @@ def parse_upload(rows, state):
 			if mark in ssl.YES_VALUES:
 				if abbr in student["qualified"]:
 					taken.append(abbr)
+				elif abbr in student.get("by_student", ()):
+					continue
 				else:
 					report["errors"].append(
 						{"row": number, "message": _("{0} did not qualify in {1}.").format(student["student_name"], abbr)}
@@ -975,7 +1055,7 @@ def parse_upload(rows, state):
 		if taken:
 			report["students"] += 1
 			report["entries"] += len(taken)
-		else:
+		elif student["qualified"]:
 			report["left_out"].append(student["student_name"])
 	if not report["errors"] and not report["students"]:
 		report["errors"].append({"row": None, "message": _("No student is marked Yes in this file.")})
@@ -1241,8 +1321,17 @@ def get_books_state():
 # --------------------------------------------------------------------------------------------------
 
 
-def get_tickets(doc, class_name=None, results=None):
-	"""One ticket per registered student, shaped like the Registered Students record the design reads."""
+def get_ticket_registrations(school, result=None):
+	"""The registrations that give hall tickets: the school's submitted one, and those of its students."""
+	docs = [get_registration(school)]
+	docs += [frappe.get_doc(REGISTRATION, name) for name in get_student_registrations(school, result)]
+	return [doc for doc in docs if doc and doc.status == "Submitted"]
+
+
+def get_tickets(docs, class_name=None, results=None):
+	"""One ticket per student over the registrations of one school, shaped like the Registered Students record
+	the design reads. A student registered partly by the school and partly alone gets one ticket with it all."""
+	doc = docs[0]
 	little_champ = ssl.is_little_champ_school(doc.customer)
 	dates = {
 		subject["abbr"]: getdate(subject["exam_date"]) if subject["exam_date"] else None
@@ -1251,7 +1340,7 @@ def get_tickets(doc, class_name=None, results=None):
 	code_field = "custom_school_code" if little_champ else "custom_ito_school_code"
 	school_code = frappe.db.get_value("Customer", doc.customer, code_field) or doc.customer
 	tickets = {}
-	for row in doc.students:
+	for row in (row for registration in docs for row in get_ticket_rows(registration)):
 		if class_name and str(row.get("class")) != str(class_name):
 			continue
 		if results is not None and row.result not in results:
@@ -1281,13 +1370,19 @@ def get_tickets(doc, class_name=None, results=None):
 	)
 
 
+def get_ticket_rows(doc):
+	"""A student's own registration counts only the subjects that are paid for."""
+	return [row for row in doc.students if row.fee_covered or not doc.student_result]
+
+
 @frappe.whitelist()
 def get_hall_ticket_students(selected_class: str | None = None):
 	"""The Round 2 side of the Hall Tickets page, in the shape of its Round 1 call."""
 	school = get_school()
-	doc = get_registration(school)
-	ready = bool(doc and doc.status == "Submitted")
-	classes = sorted({str(row.get("class") or "") for row in doc.students} - {""}, key=ssl.class_sort_key) if ready else []
+	docs = get_ticket_registrations(school)
+	classes = sorted(
+		{str(row.get("class") or "") for doc in docs for row in get_ticket_rows(doc)} - {""}, key=ssl.class_sort_key
+	)
 	return {
 		"success": True,
 		"school": school.customer_name,
@@ -1301,7 +1396,7 @@ def get_hall_ticket_students(selected_class: str | None = None):
 				"class": ticket["class"],
 				"subjects": list(ticket.round_2_exams),
 			}
-			for ticket in (get_tickets(doc, selected_class) if ready and selected_class else [])
+			for ticket in (get_tickets(docs, selected_class) if docs and selected_class else [])
 		],
 		"exam_dates": [
 			{
@@ -1319,23 +1414,27 @@ def download_hall_tickets(
 	names: str | list | None = None, selected_class: str | None = None, registration: str | None = None
 ):
 	"""Round 2 tickets as one PDF. `registration` is for the desk; a school only ever gets its own."""
+	if registration:
+		doc = frappe.get_doc(REGISTRATION, registration)
+		doc.check_permission("read")
+		docs = [doc] if doc.status == "Submitted" else []
+	else:
+		docs = get_ticket_registrations(get_school())
+	if not docs:
+		frappe.throw(_("Submit the Round 2 registration before printing hall tickets."))
+
+	results = json.loads(names) if isinstance(names, str) and names else names
+	print_tickets(get_tickets(docs, selected_class, results or None))
+
+
+def print_tickets(tickets):
 	from ito_customization.ito_customization.doc_events.hall_ticket import (
 		DEFAULT_FORMAT,
 		LITTLE_CHAMP_FORMAT,
 		render_tickets,
 	)
 
-	if registration:
-		doc = frappe.get_doc(REGISTRATION, registration)
-		doc.check_permission("read")
-	else:
-		doc = get_registration(get_school())
-	if not doc or doc.status != "Submitted":
-		frappe.throw(_("Submit the Round 2 registration before printing hall tickets."))
-
-	results = json.loads(names) if isinstance(names, str) and names else names
-	tickets = get_tickets(doc, selected_class, results or None)
 	if not tickets:
 		frappe.throw(_("No students selected."))
-	design = LITTLE_CHAMP_FORMAT if ssl.is_little_champ_school(doc.customer) else DEFAULT_FORMAT
+	design = LITTLE_CHAMP_FORMAT if ssl.is_little_champ_school(tickets[0].school) else DEFAULT_FORMAT
 	render_tickets({design: tickets}, label=_("Round 2"), filename="round-2-hall-tickets.pdf")

@@ -8,7 +8,7 @@ from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, nowdate
 
 from ito_customization.ito_customization.doc_events.hall_ticket_slot import get_exam_slot_summary
-from ito_customization.ito_customization import registration_payment, round_two
+from ito_customization.ito_customization import registration_payment, round_two, round_two_student
 from ito_customization.ito_customization import school_student_list as ssl
 from ito_customization.ito_customization.doc_events import delivery_note
 
@@ -818,3 +818,184 @@ class TestRoundTwo(IntegrationTestCase):
 		exam = summary["exams"][0]
 		self.assertEqual((exam["badge"], exam["name"], exam["color"]), ("RO", "Robotics", "#123456"))
 		self.assertEqual(summary["slots"]["Other"], ["RO"])
+
+	# ---- one student on the Student Portal link ----------------------------------------------------
+
+	def open_link(self, school=None):
+		"""The school's link, already past its Round 1 expiry, opened by a guest."""
+		frappe.set_user("Administrator")
+		token = frappe.generate_hash(length=20)
+		frappe.db.set_value(
+			"Customer",
+			school or self.school,
+			{"custom_consent_token": token, "custom_consent_token_expiry": add_days(nowdate(), -3)},
+		)
+		frappe.set_user("Guest")
+		return token
+
+	def pay_as_student(self, token, student, checkout):
+		result = round_two_student.confirm_payment(token, student.roll_no, *self.payment_response(checkout))
+		self.assertTrue(result["paid"])
+		return result["state"]
+
+	def register_student(self, token, student, subjects):
+		checkout = round_two_student.register(token, student.roll_no, subjects, CONTACT)
+		return self.pay_as_student(token, student, checkout)
+
+	def registered_by(self, state):
+		return {s["abbr"]: s["registered_by"] for s in state["subjects"]}
+
+	def test_link_opens_round_2_after_the_round_1_deadline(self):
+		token = self.open_link()
+		self.assertEqual(round_two_student.get_link_state(token)["window"]["state"], "open")
+		state = round_two_student.find_student(token, self.asha.roll_no.lower())
+		self.assertEqual((state["student"]["name"], self.registered_by(state)), ("Asha", {"IMO": None, "ISO": None}))
+		self.assertEqual((state["fee"]["rate"], state["hall_ticket"], state["books"]), (200, False, []))
+		for call, text in (
+			(lambda: round_two_student.get_link_state(""), "not valid|School Not Found"),
+			(lambda: round_two_student.get_link_state("x" * 20), "Invalid"),
+			(lambda: round_two_student.find_student(token, "NOPE"), "No Round 1 result"),
+			(lambda: round_two_student.download_hall_ticket(token, self.asha.roll_no), "once the student is registered"),
+			(lambda: round_two_student.order_books(token, self.asha.roll_no, {"X": 1}), "Register for Round 2"),
+			(lambda: round_two_student.register(token, self.ravi.roll_no, ["ISO"], CONTACT), "did not qualify"),
+			(lambda: round_two_student.register(token, self.ravi.roll_no, ["IMO"], {"name": "A"}), "email"),
+		):
+			with self.assertRaisesRegex(Exception, text):
+				call()
+		frappe.set_user("Administrator")
+		other, _user = self.make_school("B")
+		foreign = self.make_result("Foreign", "5", {MATHS: 1}, school=other)
+		failed = frappe.db.get_value("Result", {"school": self.school, "student_name": "Failed"}, "roll_no")
+		frappe.set_user("Guest")
+		with self.assertRaisesRegex(frappe.ValidationError, "No Round 1 result"):
+			round_two_student.find_student(token, foreign.roll_no)
+		with self.assertRaisesRegex(frappe.ValidationError, "did not qualify for Round 2"):
+			round_two_student.find_student(token, failed)
+
+	def test_qualified_subject_that_round_2_does_not_offer_is_shown(self):
+		# Hindi is not a Round 2 subject in the settings.
+		frappe.set_user("Administrator")
+		only_hindi = self.make_result("Omkar", "5", {HINDI: 1, MATHS: 0})
+		token = self.open_link()
+		state = round_two_student.find_student(token, only_hindi.roll_no)
+		self.assertEqual((state["subjects"], state["not_offered"]), ([], [{"name": HINDI, "score": "30"}]))
+		with self.assertRaisesRegex(frappe.ValidationError, "did not qualify in NHO"):
+			round_two_student.register(token, only_hindi.roll_no, ["NHO"], CONTACT)
+		state = round_two_student.find_student(token, self.asha.roll_no)
+		self.assertEqual((len(state["subjects"]), [s["name"] for s in state["not_offered"]]), (2, [HINDI]))
+
+	def test_link_follows_the_window(self):
+		token = self.open_link()
+		frappe.set_user("Administrator")
+		self.set_settings(application_deadline=add_days(nowdate(), -1))
+		frappe.set_user("Guest")
+		self.assertEqual(round_two_student.find_student(token, self.asha.roll_no)["window"]["state"], "review")
+		with self.assertRaisesRegex(frappe.ValidationError, "deadline has passed"):
+			round_two_student.register(token, self.asha.roll_no, ["IMO"], CONTACT)
+		frappe.set_user("Administrator")
+		self.set_settings(enabled=0)
+		frappe.set_user("Guest")
+		self.assertEqual(round_two_student.get_link_state(token), {"window": {**round_two_student.get_link_state(token)["window"], "state": "off"}})
+		with self.assertRaises(frappe.ValidationError):
+			round_two_student.find_student(token, self.asha.roll_no)
+
+	def test_student_pays_and_the_school_no_longer_lists_the_subject(self):
+		# The school saved its list, without paying yet.
+		self.save_all()
+		token = self.open_link()
+		with self.fake_razorpay():
+			first = round_two_student.register(token, self.asha.roll_no, ["IMO", "ISO"], CONTACT)
+			self.assertEqual(first["display_amount"], 400)
+			# Changing the choice before paying reuses the registration and its invoice.
+			second = round_two_student.register(token, self.asha.roll_no, ["IMO"], CONTACT)
+			self.assertEqual((second["display_amount"], second["sales_invoice"]), (200, first["sales_invoice"]))
+			self.assertEqual(self.registered_by(round_two_student.find_student(token, self.asha.roll_no)), {"IMO": None, "ISO": None})
+			state = self.pay_as_student(token, self.asha, second)
+			self.assertEqual((self.registered_by(state), state["hall_ticket"]), ({"IMO": "student", "ISO": None}, True))
+			with self.assertRaisesRegex(frappe.ValidationError, "already registered"):
+				round_two_student.register(token, self.asha.roll_no, ["IMO"], CONTACT)
+
+			own = frappe.get_doc(round_two.REGISTRATION, {"student_result": self.asha.name})
+			self.assertEqual((own.status, own.payment_status, own.registration_source), ("Submitted", "Paid", "Student Portal Link"))
+			frappe.set_user(self.user)
+			state = round_two.get_state()
+			asha = next(s for s in state["students"] if s["result"] == self.asha.name)
+			self.assertEqual((list(asha["qualified"]), asha["by_student"], asha["selected"]), (["ISO"], ["IMO"], ["ISO"]))
+			self.assertEqual(state["fee"]["total_entries"], 2)
+			# A page left open still sends the old choice.
+			self.assertEqual(self.save_all()["fee"]["due_amount"], 400)
+			self.pay_offline(400)
+
+			frappe.set_user("Guest")
+			state = round_two_student.find_student(token, self.asha.roll_no)
+			self.assertEqual(self.registered_by(state), {"IMO": "student", "ISO": "school"})
+
+		# One ticket per student, with the subjects of both.
+		frappe.set_user(self.user)
+		students = {s["student_name"]: s["subjects"] for s in round_two.get_hall_ticket_students("5")["students"]}
+		self.assertCountEqual(students["Asha"], ["IMO", "ISO"])
+		frappe.set_user("Guest")
+		round_two_student.download_hall_ticket(token, self.asha.roll_no)
+		self.assertTrue(frappe.response.filecontent.startswith(b"%PDF"))
+
+		# Without the payment the subject is free again.
+		frappe.set_user("Administrator")
+		entry = frappe.db.get_value(
+			"Payment Entry Reference", {"reference_name": second["sales_invoice"], "docstatus": 1}, "parent"
+		)
+		frappe.get_doc("Payment Entry", entry).cancel()
+		self.assertEqual(own.reload().status, "Draft")
+		frappe.set_user("Guest")
+		self.assertEqual(self.registered_by(round_two_student.find_student(token, self.asha.roll_no))["IMO"], None)
+
+	def test_school_registration_covers_the_student_on_the_link(self):
+		self.save_all()
+		self.pay_offline(600)
+		token = self.open_link()
+		state = round_two_student.find_student(token, self.ravi.roll_no)
+		self.assertEqual((self.registered_by(state), state["hall_ticket"]), ({"IMO": "school"}, True))
+		self.assertTrue(state["books"])
+		with self.assertRaisesRegex(frappe.ValidationError, "already registered"):
+			round_two_student.register(token, self.ravi.roll_no, ["IMO"], CONTACT)
+
+	def test_free_subject_counts_over_two_payments(self):
+		frappe.set_user("Administrator")
+		self.set_settings(free_subject_every=2)
+		token = self.open_link()
+		with self.fake_razorpay():
+			state = self.register_student(token, self.asha, ["IMO"])
+			self.assertEqual((state["fee"]["own_subjects"], state["fee"]["paid_entries"]), (1, 1))
+			# The second subject is the free one, so there is nothing to pay.
+			self.assertTrue(round_two_student.register(token, self.asha.roll_no, ["ISO"], CONTACT)["already_paid"])
+		self.assertEqual(
+			self.registered_by(round_two_student.find_student(token, self.asha.roll_no)), {"IMO": "student", "ISO": "student"}
+		)
+
+	def test_student_orders_books(self):
+		from ito_customization.ito_customization.doc_events.web_page import littile_champ_book_order_api as api
+
+		token = self.open_link()
+		with self.fake_razorpay():
+			state = self.register_student(token, self.asha, ["IMO"])
+			book = state["books"][0]
+			self.assertEqual({b["abbr"] for b in state["books"]}, {"IMO"})
+			for books, text in (({self.fee_item: 1}, "no longer offered"), ({book["item"]: 51}, "between 1 and 50"), ({book["item"]: -1}, "between"), ({}, "at least one")):
+				with self.assertRaisesRegex(frappe.ValidationError, text):
+					round_two_student.order_books(token, self.asha.roll_no, books)
+			first = round_two_student.order_books(token, self.asha.roll_no, {book["item"]: 1})
+			checkout = round_two_student.order_books(token, self.asha.roll_no, {book["item"]: 2})
+			self.assertEqual(checkout["display_amount"], 2 * book["price"])
+			filters = {"custom_round_2_student": self.asha.name}
+			self.assertEqual(frappe.db.count("Sales Order", filters), 1)
+			self.assertNotEqual(first["order_id"], checkout["order_id"])
+			state = self.pay_as_student(token, self.asha, checkout)
+		self.assertEqual([(o["amount"], o["books"][0]["qty"]) for o in state["orders"]], [(2 * book["price"], 2)])
+		order = frappe.get_doc("Sales Order", filters)
+		self.assertEqual((order.docstatus, order.custom_round, order.customer), (1, "Round 2", self.school))
+		invoice = frappe.db.get_value("Sales Invoice Item", {"sales_order": order.name}, "parent")
+		self.assertEqual(frappe.db.get_value("Sales Invoice", invoice, ["docstatus", "outstanding_amount", "custom_round"]), (1, 0, "Round 2"))
+		# The fee of the student is not touched by the books, and the school's own order stays apart.
+		self.assertEqual(frappe.db.count("Sales Invoice", {"custom_round_2_registration": ["like", f"%{self.asha.roll_no}"]}), 1)
+		frappe.set_user(self.user)
+		self.assertFalse(api.get_little_champ_books_order_payment_status(round_name="Round 2").get("paid"))
+		self.assertFalse(frappe.db.exists("DocShare", {"user": "Guest"}))

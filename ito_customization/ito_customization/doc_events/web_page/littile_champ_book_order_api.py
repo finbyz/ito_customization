@@ -1669,7 +1669,9 @@ def create_sales_order_from_books_order(order_data, customer=None, round_name=No
                     "company": payment_company,
                     "docstatus": 0,
                     # A Round 2 order never takes over an open Round 1 order, or the reverse.
-                    "custom_round": ROUND_2 if round_name == ROUND_2 else ["!=", ROUND_2]
+                    "custom_round": ROUND_2 if round_name == ROUND_2 else ["!=", ROUND_2],
+                    # Nor an order a student placed on the Student Portal link.
+                    "custom_round_2_student": ["is", "not set"],
                 },
                 "name",
                 order_by="creation desc"
@@ -2723,6 +2725,7 @@ def get_little_champ_books_order_payment_status(sales_order=None, round_name=Non
             filters={
                 "customer": session_customer,
                 "custom_round": ROUND_2 if round_name == ROUND_2 else ["!=", ROUND_2],
+                "custom_round_2_student": ["is", "not set"],
             },
             fields=["name"],
             order_by="creation desc",
