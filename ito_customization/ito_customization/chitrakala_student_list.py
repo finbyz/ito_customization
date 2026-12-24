@@ -9,7 +9,8 @@ repeats in a class).
 
 The Chitrakala sheet is not the WOF Olympiad sheet (school_student_list): it has Parent Name and
 Section columns, the Chitrakala competitions of the school's Entry Matrix, pre-primary classes
-(Nursery, LKG, UKG), and pre-primary students (Group A) may only take the colouring competition.
+(Nursery, LKG, UKG), and students of Group A may only take the colouring competition. Class says
+which classes belong to which group.
 A saved upload fills both the student list and the Entry Matrix counts.
 
 Until the school pays, an upload replaces its list. Once the registration fee is paid (or the
@@ -23,6 +24,7 @@ from collections import defaultdict
 import frappe
 from frappe import _
 from frappe.utils import cint
+from frappe.utils.caching import request_cache
 
 from ito_customization.ito_customization.academic_year import academic_year_variants
 from ito_customization.ito_customization.school_student_list import (
@@ -42,7 +44,6 @@ from ito_customization.ito_customization.school_student_list import (
 	registration_deadline,
 )
 
-PRE_PRIMARY_CLASSES = ("Nursery", "Junior KG", "Senior KG")
 CLASS_HEADERS = {"class", "std", "standard", "classstd", "grade"}
 PARENT_HEADERS = {"parentname", "parent", "fathername", "mothername", "guardianname", "parentsname"}
 SECTION_HEADERS = {"section", "sec", "div", "division"}
@@ -179,25 +180,54 @@ def get_chitrakala_student_list(filters=None):
 # Upload (in the Entry Matrix step of the Chitrakala registration form)
 # --------------------------------------------------------------------------------------------------
 
-# The Entry Matrix groups (Step3EntryMatrix.tsx): A Nursery-UKG, B 1-2, C 3-5, D 6-8, E 9-12.
+# The five Entry Matrix columns. The classes of each are set on Class (Chitrakala Group).
 GROUPS = ("group_a", "group_b", "group_c", "group_d", "group_e")
+# Schools know these classes by the names in the upload sheet.
+CLASS_LABELS = {"Junior KG": "LKG", "Senior KG": "UKG"}
 
 
-def class_group(class_name: str) -> str | None:
-	if class_name in PRE_PRIMARY_CLASSES:
-		return "group_a"
-	if not str(class_name).isdigit():
-		return None
-	number = int(class_name)
-	if 1 <= number <= 2:
-		return "group_b"
-	if 3 <= number <= 5:
-		return "group_c"
-	if 6 <= number <= 8:
-		return "group_d"
-	if 9 <= number <= 12:
-		return "group_e"
-	return None
+@request_cache
+def get_class_groups() -> dict[str, str]:
+	"""{class: group_a..group_e} in class order, from the Class list. A class without a group is left out."""
+	rows = frappe.get_all("Class", filters={"chitrakala_group": ["is", "set"]}, fields=["name", "chitrakala_group"])
+	return {row.name: frappe.scrub(row.chitrakala_group) for row in sorted(rows, key=lambda r: class_sort_key(r.name))}
+
+
+def get_group_classes(group: str) -> list[str]:
+	return [name for name, class_group in get_class_groups().items() if class_group == group]
+
+
+def ordinal(number: int) -> str:
+	suffix = "th" if 10 <= number % 100 <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(number % 10, "th")
+	return f"{number}{suffix}"
+
+
+def class_label(class_name: str) -> str:
+	return ordinal(int(class_name)) if class_name.isdigit() else CLASS_LABELS.get(class_name, class_name)
+
+
+def describe_classes(classes: list[str]) -> str:
+	"""Nursery, Junior KG, 1, 2, 3, 5 -> "Nursery, LKG, Classes 1st-3rd, 5th"."""
+	names = [class_label(name) for name in classes if not name.isdigit()]
+	ranges = []
+	for number in sorted(int(name) for name in classes if name.isdigit()):
+		if ranges and number == ranges[-1][1] + 1:
+			ranges[-1][1] = number
+		else:
+			ranges.append([number, number])
+	if ranges:
+		text = ", ".join(ordinal(a) if a == b else f"{ordinal(a)}-{ordinal(b)}" for a, b in ranges)
+		single = len(ranges) == 1 and ranges[0][0] == ranges[0][1]
+		names.append(f"{'Class' if single else 'Classes'} {text}")
+	return ", ".join(names)
+
+
+def get_group_list() -> list[dict]:
+	"""The Entry Matrix columns as {key, label, classes}, for the portal and the import template."""
+	return [
+		{"key": group, "label": frappe.unscrub(group), "classes": describe_classes(get_group_classes(group))}
+		for group in GROUPS
+	]
 
 
 def is_colouring(subject: str) -> bool:
@@ -231,16 +261,16 @@ def get_competitions(school=None) -> list[dict]:
 	]
 
 
-def pre_primary_competitions(competitions: list[dict]) -> set[str]:
-	"""Competitions open to Nursery, LKG and UKG (Group A): only colouring, as in the Entry Matrix."""
+def group_a_competitions(competitions: list[dict]) -> set[str]:
+	"""Competitions open to Group A: only colouring, as in the Entry Matrix."""
 	return {c["name"] for c in competitions if is_colouring(c["name"])}
 
 
 def matrix_counts(students) -> dict:
 	"""{competition name: {group_a..group_e: students}} for rows of (class, [competition names])."""
-	counts = {}
+	counts, groups = {}, get_class_groups()
 	for class_name, subject_names in students:
-		group = class_group(class_name)
+		group = groups.get(class_name)
 		if not group:
 			continue
 		for name in subject_names:
@@ -259,6 +289,8 @@ def _parse_class(raw_class: str):
 		return None, _("Class must be Nursery, LKG, UKG or 1 to 12 (found '{0}').").format(raw_class)
 	if not frappe.db.exists("Class", class_name):
 		return None, _("Class {0} is not set up.").format(class_name)
+	if class_name not in get_class_groups():
+		return None, _("{0} cannot take part in Chitrakala.").format(describe_classes([class_name]))
 	return class_name, None
 
 
@@ -316,8 +348,9 @@ def parse_chitrakala_sheet(rows: list[list[str]], competitions: list[dict]) -> d
 		return result
 
 	result["subject_columns"] = [c["abbr"] for c in competition_by_column.values()]
-	pre_primary_allowed = pre_primary_competitions(competitions)
-	pre_primary_labels = ", ".join(c["abbr"] for c in competitions if c["name"] in pre_primary_allowed)
+	group_a_allowed = group_a_competitions(competitions)
+	group_a_labels = ", ".join(c["abbr"] for c in competitions if c["name"] in group_a_allowed)
+	class_groups, group_a_classes = get_class_groups(), describe_classes(get_group_classes("group_a"))
 	seen_students, demo_rows = {}, 0
 
 	for offset, row in enumerate(rows[header_index + 1 :], start=header_index + 2):
@@ -375,16 +408,16 @@ def parse_chitrakala_sheet(rows: list[list[str]], competitions: list[dict]) -> d
 				)
 		if not chosen:
 			errors.append(_("Select at least one competition."))
-		if class_name in PRE_PRIMARY_CLASSES:
-			blocked = [c["abbr"] for c in chosen if c["name"] not in pre_primary_allowed]
+		if class_groups.get(class_name) == "group_a":
+			blocked = [c["abbr"] for c in chosen if c["name"] not in group_a_allowed]
 			if blocked:
 				errors.append(
-					_("Nursery, LKG and UKG can only take {0} (found {1}).").format(
-						pre_primary_labels, ", ".join(blocked)
+					_("Group A ({0}) can only take {1} (found {2}).").format(
+						group_a_classes, group_a_labels, ", ".join(blocked)
 					)
-					if pre_primary_labels
-					else _("Nursery, LKG and UKG can only take the colouring competition, which is not offered to your school (found {0}).").format(
-						", ".join(blocked)
+					if group_a_labels
+					else _("Group A ({0}) can only take the colouring competition, which is not offered to your school (found {1}).").format(
+						group_a_classes, ", ".join(blocked)
 					)
 				)
 
@@ -553,7 +586,6 @@ def get_chitrakala_upload_state():
 	school = get_session_school()
 	counts = _saved_counts(school)
 	competitions = get_competitions(school)
-	pre_primary = pre_primary_competitions(competitions)
 	return {
 		"has_list": counts["students"] > 0,
 		"students": counts["students"],
@@ -566,7 +598,6 @@ def get_chitrakala_upload_state():
 		"deadline": str(registration_deadline(school) or "") or None,
 		"academic_year": school.academic_year,
 		"competitions": [c["abbr"] for c in competitions],
-		"pre_primary_competitions": [c["abbr"] for c in competitions if c["name"] in pre_primary],
 	}
 
 

@@ -7,7 +7,8 @@
  "engine": "InnoDB",
  "field_order": [
   "class",
-  "little_champ"
+  "little_champ",
+  "chitrakala_group"
  ],
  "fields": [
   {
@@ -23,12 +24,21 @@
    "label": "Little Champ",
    "in_list_view": 1,
    "in_standard_filter": 1
+  },
+  {
+   "fieldname": "chitrakala_group",
+   "fieldtype": "Select",
+   "label": "Chitrakala Group",
+   "options": "\nGroup A\nGroup B\nGroup C\nGroup D\nGroup E",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "description": "The group this class is counted under in the Chitrakala Entry Matrix. Group A can only take colouring. Leave empty if the class cannot take part in Chitrakala. A change applies to lists uploaded from now on, counts already saved stay as they are."
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-11-26 16:00:00",
+ "modified": "2026-12-24 15:00:00.000000",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "Class",

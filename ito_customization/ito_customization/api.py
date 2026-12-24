@@ -1220,6 +1220,8 @@ def get_customer_from_session_user():
 			})
 
 	# Competition Entry Matrix: Fetch latest record for customer
+	from ito_customization.ito_customization.chitrakala_student_list import get_group_list
+
 	latest_cem_name = frappe.db.get_value(
 		"Competition Entry Matrix",
 		{"customer": customer.name},
@@ -1281,6 +1283,7 @@ def get_customer_from_session_user():
 		"entry_matrix": entry_matrix,
 		"competition_entry_matrix_rows": competition_entry_matrix_rows,
 		"latest_competition_entry_matrix": latest_cem_name,
+		"chitrakala_groups": get_group_list(),
 		"session_user": frappe.session.user,
 		"teachers": teachers_data,
 		"books_selection": books_selection,
@@ -4716,13 +4719,9 @@ def _get_chitrakala_registration_subject_counts(customer_name):
 	if not matrix_name:
 		return {}
 
-	group_classes = {
-		"group_a": ["Nursery", "LKG", "UKG"],
-		"group_b": ["1st", "2nd"],
-		"group_c": ["3rd", "4th", "5th"],
-		"group_d": ["6th", "7th", "8th"],
-		"group_e": ["9th", "10th", "11th", "12th"],
-	}
+	from ito_customization.ito_customization.chitrakala_student_list import GROUPS, class_label, get_group_classes
+
+	group_classes = {group: [class_label(name) for name in get_group_classes(group)] for group in GROUPS}
 	counts_by_class = {}
 	for row in frappe.get_all(
 		"Entry Matrix CT",

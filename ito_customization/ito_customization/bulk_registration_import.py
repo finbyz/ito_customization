@@ -69,7 +69,7 @@ from frappe import _
 from dateutil import parser as date_parser
 from frappe.utils import add_days, cint, flt, get_datetime, getdate, now_datetime, strip_html, validate_email_address
 
-from ito_customization.ito_customization.chitrakala_student_list import GROUPS, is_colouring
+from ito_customization.ito_customization.chitrakala_student_list import GROUPS, get_group_list, is_colouring
 from ito_customization.ito_customization.doc_events.chitrakala_hall_ticket import competition_key
 from ito_customization.ito_customization.doc_events.customer import LC_CUSTOMER_TYPE, STATE_NAME_TO_CODE
 from ito_customization.ito_customization.school_student_list import LC_CLASSES
@@ -2769,8 +2769,8 @@ def _instructions_sheet(wb, ctx):
 			("With 1 under WOF, the EXAM ENROLLMENT counts are saved as WOF exams and billed at the WOF fee, not as ITO.", False),
 			(
 				f"{CHITRAKALA_GROUP}: number of students per competition and group, for schools with 1 under CHITRAKALA. "
-				"Group A Nursery to UKG (colouring only), B classes 1-2, C 3-5, D 6-8, E 9-12. "
-				"Handwriting: classes 1-5 under B, 6-12 under D.",
+				+ "; ".join(f"{group['label']}: {group['classes']}" for group in get_group_list() if group["classes"])
+				+ ". Group A is colouring only. Handwriting: Groups B and C under B, Groups D and E under D.",
 				False,
 			),
 		]
