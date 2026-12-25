@@ -337,16 +337,13 @@ def save_review_window_registration():
 			# Validate that the review window is actually open on the server
 			# side so this endpoint cannot be abused after the window closes.
 			# ------------------------------------------------------------------
-			review_deadline = frappe.db.get_value(
-				"Customer", customer, "custom_review_window_deadline"
-			)
-			if review_deadline:
-				import frappe.utils as fu
-				if fu.now_datetime() > fu.get_datetime(review_deadline):
-					return {
-						"success": False,
-						"message": "The review window has closed. Changes cannot be saved.",
-					}
+			from ito_customization.ito_customization import school_student_list as ssl
+
+			if not ssl.is_review_window_open(ssl.get_school_details(customer)):
+				return {
+					"success": False,
+					"message": "The review window is not open. Changes cannot be saved.",
+				}
 
 			# ---- Step 1: School Info ------------------------------------------
 			school_info = data.get("school_info")
@@ -388,8 +385,6 @@ def save_review_window_registration():
 			# ---- Step 3: Exams (class / teacher / whatsapp only — student count locked) ----
 			exams_data = data.get("exams")
 			if exams_data:
-				from ito_customization.ito_customization import school_student_list as ssl
-
 				if ssl.get_fee_basis(customer)["has_list"]:
 					ssl.sync_exam_summary(customer, exams_data)
 					exams_data = None
@@ -482,7 +477,9 @@ def create_or_update_customer(school_info):
 		customer = frappe.new_doc("Customer")
 		customer.customer_name = school_name
 
-	customer.customer_type = "Company"
+	# Keep the type an existing school has.
+	if not customer.customer_type:
+		customer.customer_type = "School" if frappe.db.exists("Customer Type", "School") else "Company"
 
 	if hasattr(customer, "email_id"):
 		customer.email_id = school_info.get("school_email")
@@ -1267,6 +1264,8 @@ def get_customer_from_session_user():
 	if customer.get("custom_retention") is not None and flt(customer.get("custom_retention")) > 0:
 		wof_reg_fee["custom_retention"] = flt(customer.get("custom_retention"))
 
+	from ito_customization.ito_customization import school_student_list as ssl
+
 	return {
 		"customer": customer.as_dict(),
 		"address": address,
@@ -1275,6 +1274,8 @@ def get_customer_from_session_user():
 		"contact_mobile": contact_mobile,
 		"application_deadline": customer.custom_application_deadline,
 		"review_window_deadline": customer.get("custom_review_window_deadline"),
+		# Little Champ: the later slot date, or the application deadline when no slot date is set.
+		"registration_deadline": ssl.registration_deadline(ssl.get_school_details(customer.name)),
 		"school_code": customer.custom_school_code,
 		"registration_date_1": customer.custom_last_date_of_reg,
 		"registration_date_2": customer.custom_last_date_of_reg_2,

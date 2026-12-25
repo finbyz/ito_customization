@@ -153,6 +153,14 @@ def registration_deadline(school):
     return school.get("custom_application_deadline")
 
 
+def get_school_code(school) -> str:
+    """The code on roll numbers and hall tickets. Little Champ schools carry theirs in custom_school_code."""
+    code = school.get("custom_ito_school_code")
+    if not code and cint(school.get("custom_is_little_champ")):
+        code = school.get("custom_school_code")
+    return (code or "").strip().upper()
+
+
 def is_locked(school) -> bool:
     """The list can be uploaded or replaced until the registration deadline (the whole deadline day is
     still open). Submitting the registration does not lock it."""
@@ -174,8 +182,9 @@ def is_review_window_open(school) -> bool:
 
 
 def can_edit_student_names(school) -> bool:
-    """ITO schools may correct their students' names from View Student List while the review window is open."""
-    return not school.is_wof and not school.is_lc and is_review_window_open(school)
+    """ITO and Little Champ schools may correct their students' names from View Student List while the
+    review window is open."""
+    return not school.is_wof and is_review_window_open(school)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -766,8 +775,7 @@ def save_school_student_list(filedata=None, filename=None, replace=0):
             message = _("Fix the errors in the file before saving.")
         return {"success": False, "message": message, "preview": preview}
 
-    # Little Champ schools carry their code in custom_school_code.
-    code = (school.custom_ito_school_code or (school.custom_school_code if school.is_lc else "") or "").strip().upper()
+    code = get_school_code(school)
     if not code:
         frappe.throw(_("School Code is required before registering students."))
 
@@ -873,7 +881,7 @@ def get_school_student_list(filters=None):
         "filters": {"classes": classes, "subjects": subjects, "sources": list(SOURCE_LABELS)},
         # WOF has no Student Portal link yet.
         "show_link": not school.is_wof,
-        # During the review window an ITO school may correct student names; each change is logged.
+        # During the review window an ITO or Little Champ school may correct student names; each change is logged.
         "can_edit_names": can_edit,
         "review_window_deadline": str(school.custom_review_window_deadline or "") or None,
     }

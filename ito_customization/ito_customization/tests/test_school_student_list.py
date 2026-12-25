@@ -7,11 +7,11 @@ from frappe.tests import IntegrationTestCase
 from ito_customization.ito_customization import school_student_list as ssl
 
 SUBJECTS = [
-    {"name": "Hindi Olympiad (NHO)", "abbr": "NHO"},
-    {"name": "Drawing Olympiad (IDO)", "abbr": "IDO"},
-    {"name": "Computer Olympiad (ICO)", "abbr": "ICO"},
-    {"name": "Commerce Olympiad (CIO)", "abbr": "CIO"},
-    {"name": "Social Studies Olympiad (NSSO)", "abbr": "NSSO"},
+    {"name": "National Hindi Olympiad", "abbr": "NHO"},
+    {"name": "International Drawing Olympiad", "abbr": "IDO"},
+    {"name": "International Computer Olympiad", "abbr": "ICO"},
+    {"name": "Commerce International Olympiad", "abbr": "CIO"},
+    {"name": "National Social Studies Olympiad", "abbr": "NSSO"},
 ]
 HEADER = "Sr. No.,Student Name,Class,Mobile No.,NHO,IDO,ICO,CIO,NSSO"
 
@@ -98,9 +98,9 @@ class TestSchoolStudentList(IntegrationTestCase):
                 {
                     "doctype": "Customer",
                     "customer_name": f"SSL Test School {index}",
-                    "customer_type": "Company",
+                    "customer_type": "School",
                     "custom_ito_school_code": f"SSLT{index}",
-                    "custom_current_academic_year": "AY-2026/27",
+                    "custom_current_academic_year": "2026-27",
                 }
             )
             customer.append("portal_users", {"user": email})
@@ -133,9 +133,9 @@ class TestSchoolStudentList(IntegrationTestCase):
         student.student_name = name
         student.school = school
         student.set("class", class_name)
-        student.academic_year = "AY-2026/27"
+        student.academic_year = "2026-27"
         student.registration_source = ssl.SOURCE_LINK
-        student.append("subjects_registered", {"subject": "Hindi Olympiad (NHO)", "abbr": "NHO"})
+        student.append("subjects_registered", {"subject": "National Hindi Olympiad", "abbr": "NHO"})
         student.insert(ignore_permissions=True)
         return student
 
@@ -177,7 +177,7 @@ class TestSchoolStudentList(IntegrationTestCase):
         ssl.sync_exam_summary(
             self.schools[0],
             {
-                "Hindi Olympiad (NHO)": [
+                "National Hindi Olympiad": [
                     {"class": "5", "teacher_name": "Mrs Gupta", "whatsapp": "+91 9000000001", "students": "999"},
                     {"class": "11", "teacher_name": "Ghost", "whatsapp": "1", "students": "50"},
                 ]
@@ -190,14 +190,14 @@ class TestSchoolStudentList(IntegrationTestCase):
         self.assertEqual(
             {key: row.no_of_students for key, row in rows.items()},
             {
-                ("5", "Hindi Olympiad (NHO)"): 2,
-                ("6", "Hindi Olympiad (NHO)"): 1,
-                ("5", "Drawing Olympiad (IDO)"): 1,
+                ("5", "National Hindi Olympiad"): 2,
+                ("6", "National Hindi Olympiad"): 1,
+                ("5", "International Drawing Olympiad"): 1,
             },
         )
-        self.assertEqual(rows[("5", "Hindi Olympiad (NHO)")].teacher_name, "Mrs Gupta")
-        self.assertEqual(rows[("5", "Hindi Olympiad (NHO)")].whatsapp_no, "+91 9000000001")
-        self.assertNotIn(("11", "Hindi Olympiad (NHO)"), rows)
+        self.assertEqual(rows[("5", "National Hindi Olympiad")].teacher_name, "Mrs Gupta")
+        self.assertEqual(rows[("5", "National Hindi Olympiad")].whatsapp_no, "+91 9000000001")
+        self.assertNotIn(("11", "National Hindi Olympiad"), rows)
 
     def test_a_student_is_never_double_counted(self):
         self.upload(HEADER, "1,A One,5,,Yes,Yes,Yes,No,No")
@@ -419,7 +419,7 @@ class TestSchoolStudentList(IntegrationTestCase):
         self.assertEqual(legacy.registration_source, "Student Portal Link")
 
 
-LC_SUBJECTS = [{"name": "Little Champ Abacus (LCAO)", "abbr": "LCAO"}]
+LC_SUBJECTS = [{"name": "Little Champ Abacus Olympiad", "abbr": "LCAO"}]
 LC_HEADER = "Sr. No.,Student Name,Class,Mobile No.,LCAO"
 
 
@@ -454,10 +454,10 @@ class TestLittleChampStudentList(IntegrationTestCase):
             {
                 "doctype": "Customer",
                 "customer_name": "SSL Test LC School",
-                "customer_type": "Company",
+                "customer_type": "School",
                 "custom_school_code": "SSLLC1",
                 "custom_is_little_champ": 1,
-                "custom_current_academic_year": "AY-2026/27",
+                "custom_current_academic_year": "2026-27",
             }
         )
         customer.append("portal_users", {"user": cls.user})
@@ -497,7 +497,7 @@ class TestLittleChampStudentList(IntegrationTestCase):
             [("nursery", 2), ("senior kg", 1)],
         )
         # teacher details typed on the exam step survive a later sync even though the stored class was re-cased
-        ssl.sync_exam_summary(self.school, {"Little Champ Abacus (LCAO)": [{"class": "Senior KG", "teacher_name": "Ms Rao", "whatsapp": "+91-9876543210"}]})
+        ssl.sync_exam_summary(self.school, {"Little Champ Abacus Olympiad": [{"class": "Senior KG", "teacher_name": "Ms Rao", "whatsapp": "+91-9876543210"}]})
         ssl.sync_exam_summary(self.school, {})
         doc.reload()
         self.assertEqual([r.teacher_name for r in doc.exam_summary if r.get("class").lower() == "senior kg"], ["Ms Rao"])
@@ -518,6 +518,51 @@ class TestLittleChampStudentList(IntegrationTestCase):
         frappe.db.set_value("Customer", self.school, "custom_last_date_of_reg_2", frappe.utils.add_days(today, -1))
         with self.assertRaises(frappe.ValidationError):
             self.upload("1,Other,Nursery,,Yes", replace=1)
+
+    def set_dates(self, slot_1=None, slot_2=None, deadline=None, review=None):
+        """Dates as days from today."""
+        day = lambda n: None if n is None else frappe.utils.add_days(frappe.utils.today(), n)
+        frappe.db.set_value(
+            "Customer",
+            self.school,
+            {
+                "custom_last_date_of_reg": day(slot_1),
+                "custom_last_date_of_reg_2": day(slot_2),
+                "custom_application_deadline": day(deadline),
+                "custom_review_window_deadline": day(review),
+            },
+        )
+
+    def test_names_can_be_corrected_in_the_review_window(self):
+        self.addCleanup(self.set_dates)
+        self.upload("1,Tiny,Nursery,,Yes")
+        student = frappe.get_all("Registered Students", filters={"school": self.school}, pluck="name")[0]
+        # still open, closed, and no review date
+        for dates in ((-3, 1, None, 5), (-3, -2, None, -1), (-3, -2, None, None)):
+            self.set_dates(*dates)
+            self.assertFalse(ssl.get_school_student_list()["can_edit_names"], dates)
+        # both slots, only one slot, only the application deadline; the last day counts
+        for number, dates in enumerate(((-3, -1, None, 2), (-3, None, None, 0), (None, None, -1, 0))):
+            self.set_dates(*dates)
+            self.assertTrue(ssl.get_school_student_list()["can_edit_names"], dates)
+            ssl.update_student_name(student, f"Tiny {chr(65 + number)}")
+        self.assertEqual(ssl.get_school_student_list()["students"][0]["name_changes"], 3)
+
+    def test_review_save_follows_the_review_window(self):
+        from ito_customization.ito_customization import api
+
+        self.addCleanup(self.set_dates)
+        request = frappe._dict(get_json=lambda: {"school_info": {"school_name": "SSL Test LC School", "school_code": "SSLLC1"}})
+        frappe.cache().delete_value(f"ito_customer_{self.user}")
+        frappe.cache().delete_value(f"wof_customer_{self.user}")
+        with patch.object(frappe.local, "request", request, create=True), patch.object(api, "create_or_update_address"):
+            for dates, saved in (((-3, None, None, 0), True), ((-3, 1, None, 5), False), ((-3, -2, None, -1), False)):
+                self.set_dates(*dates)
+                self.assertEqual(api.save_review_window_registration()["success"], saved, dates)
+
+    def test_roll_number_uses_the_little_champ_school_code(self):
+        self.assertEqual(ssl.get_school_code(frappe.get_doc("Customer", self.school)), "SSLLC1")
+        self.assertEqual(ssl.get_school_code({"custom_school_code": "ABC"}), "")
 
     def test_new_list_after_submit_reopens_registration(self):
         self.upload("1,Tiny,Nursery,,Yes")
@@ -542,10 +587,10 @@ class TestWofStudentList(IntegrationTestCase):
             {
                 "doctype": "Customer",
                 "customer_name": "SSL Test WOF School",
-                "customer_type": "Company",
+                "customer_type": "School",
                 "custom_ito_school_code": "SSLWOF1",
                 "custom_is_wof": 1,
-                "custom_current_academic_year": "AY-2026/27",
+                "custom_current_academic_year": "2026-27",
             }
         )
         customer.append("portal_users", {"user": cls.user})
@@ -585,7 +630,7 @@ class TestWofStudentList(IntegrationTestCase):
         doc = frappe.get_doc("Exams Summary", {"customer": self.school, "is_wof": 1})
         self.assertEqual(
             sorted((r.subject, r.get("class"), r.no_of_students) for r in doc.exam_summary)[0],
-            ("Commerce Olympiad (CIO)", "5", 1),
+            ("Commerce International Olympiad", "5", 1),
         )
         self.assertEqual(sum(r.no_of_students for r in doc.exam_summary), 5)
 
@@ -595,7 +640,7 @@ class TestWofStudentList(IntegrationTestCase):
         self.upload("1,Asha,5,,Yes,No,No,No,No")
         # the browser claims 999 students; the stored count still comes from the list
         result = api.save_wof_school_registration_step(
-            3, frappe.as_json({"exams": {"Hindi Olympiad (NHO)": [{"class": "5", "students": "999", "teacher_name": "Mr Shah", "whatsapp": "+91-9876543210"}]}})
+            3, frappe.as_json({"exams": {"National Hindi Olympiad": [{"class": "5", "students": "999", "teacher_name": "Mr Shah", "whatsapp": "+91-9876543210"}]}})
         )
         self.assertTrue(result["success"], result)
         self.assertEqual(result["customer"], self.school)

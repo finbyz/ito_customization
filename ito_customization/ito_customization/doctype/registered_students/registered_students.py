@@ -7,6 +7,8 @@ from frappe.model.document import Document
 from frappe.model.naming import make_autoname
 from frappe.utils import format_date, getdate, today
 
+from ito_customization.ito_customization.school_student_list import get_school_code
+
 
 class RegisteredStudents(Document):
     def autoname(self):
@@ -77,10 +79,10 @@ def generate_roll_numbers_for_hall_tickets(school, student_class, names):
             ).format(format_date(application_deadline))
         )
 
-    ito_code = (school_doc.get("custom_ito_school_code") or "").strip().upper()
+    ito_code = get_school_code(school_doc)
     if not ito_code:
         frappe.throw(
-            _("The selected school needs an ITO School Code to generate roll numbers.")
+            _("The selected school needs a School Code to generate roll numbers.")
         )
 
     student_docs = []
