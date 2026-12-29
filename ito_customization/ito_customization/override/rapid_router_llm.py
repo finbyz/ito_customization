@@ -21,7 +21,7 @@ class RapidRouterLLM(LLM):
 			return super().llm
 		api_key, api_base = model_credentials(self.name, self.provider)
 		if not (api_key and api_base):  # LiteLLM would otherwise look for an OpenAI key on the server
-			frappe.throw(_("Set the API Key and the API Base in LLM Provider {0}.").format(self.provider))
+			frappe.throw(_("Set the API Key and the Base URL in Flow Model {0}.").format(self.name))
 		return ProviderChatLiteLLM(
 			api_key=api_key,
 			api_base=api_base,

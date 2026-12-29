@@ -175,24 +175,38 @@ class UnitTestRapidRouter(UnitTestCase):
 			frappe.ValidationError, self.chat, omr_agent_setup.DEFAULT_LLM, ("", "https://gateway.test/v1")
 		)
 
-	def test_new_site_gets_provider_and_model_once(self):
+	def trial_setup(self):
 		frappe.db.savepoint("rapid_router")
 		self.addCleanup(frappe.db.rollback, save_point="rapid_router")
 		names = {"LLM_PROVIDER": "Trial Gateway", "DEFAULT_LLM": "rapidrouter/trial/model"}
-		with patch.multiple(omr_agent_setup, **names):
-			omr_agent_setup.ensure_rapid_router()
-			omr_agent_setup.ensure_rapid_router()
-			self.assertEqual(omr_agent_setup.rapid_router_llm(), "rapidrouter/trial/model")
+		patcher = patch.multiple(omr_agent_setup, **names)
+		patcher.start()
+		self.addCleanup(patcher.stop)
+		omr_agent_setup.ensure_rapid_router()
+
+	def test_new_site_gets_the_records_once(self):
+		self.trial_setup()
+		omr_agent_setup.ensure_rapid_router()
+		self.assertEqual(omr_agent_setup.rapid_router_llm(), "rapidrouter/trial/model")
 		self.assertEqual(frappe.db.get_value("LLM Provider", "Trial Gateway", "api_base"), omr_agent_setup.API_BASE)
+		flow = frappe.get_doc("Flow Model", "rapidrouter/trial/model")
+		self.assertEqual((flow.model_id, flow.base_url), ("custom_openai/trial/model", omr_agent_setup.API_BASE))
 
 	def test_capitalised_address_is_corrected_and_another_one_is_kept(self):
-		frappe.db.savepoint("rapid_router")
-		self.addCleanup(frappe.db.rollback, save_point="rapid_router")
-		names = {"LLM_PROVIDER": "Trial Gateway", "DEFAULT_LLM": "rapidrouter/trial/model"}
+		self.trial_setup()
 		cases = {"Https://Rapidrouter.Ai/Api/V1": omr_agent_setup.API_BASE, "https://other.test/v1": "https://other.test/v1"}
-		with patch.multiple(omr_agent_setup, **names):
+		records = (("LLM Provider", "Trial Gateway", "api_base"), ("Flow Model", "rapidrouter/trial/model", "base_url"))
+		for before, after in cases.items():
+			for doctype, name, field in records:
+				frappe.db.set_value(doctype, name, field, before)
 			omr_agent_setup.ensure_rapid_router()
-			for before, after in cases.items():
-				frappe.db.set_value("LLM Provider", "Trial Gateway", "api_base", before)
-				omr_agent_setup.ensure_rapid_router()
-				self.assertEqual(frappe.db.get_value("LLM Provider", "Trial Gateway", "api_base"), after)
+			for doctype, name, field in records:
+				self.assertEqual(frappe.db.get_value(doctype, name, field), after)
+
+	def test_key_in_the_flow_model_is_used(self):
+		self.trial_setup()
+		flow = frappe.get_doc("Flow Model", "rapidrouter/trial/model")
+		flow.api_key = "trial-key"
+		flow.save(ignore_permissions=True)
+		chat = frappe.get_doc("LLM", "rapidrouter/trial/model").llm
+		self.assertEqual((chat.api_key, chat.api_base, chat.model), ("trial-key", omr_agent_setup.API_BASE, "trial/model"))

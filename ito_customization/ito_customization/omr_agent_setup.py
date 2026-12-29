@@ -68,20 +68,36 @@ def ensure_omr_sheet_agent() -> None:
 
 
 def ensure_rapid_router() -> None:
-	"""The provider and the model that the scans use, made once. The API key is entered by a person."""
+	"""The records of the model that the scans use, made once. A person enters the API key in the Flow
+	Model: the form of LLM Provider is read-only since FinByz AI moved its keys to Flow."""
 	if not frappe.db.exists("DocType", "LLM Provider") or not frappe.db.exists("DocType", "LLM"):
 		return
 	if not frappe.db.exists("LLM Provider", LLM_PROVIDER):
 		frappe.get_doc({"doctype": "LLM Provider", "provider": LLM_PROVIDER, "api_base": API_BASE}).insert(ignore_permissions=True)
-	# The case format of this app may have capitalised the address, here or before this version.
-	saved = frappe.db.get_value("LLM Provider", LLM_PROVIDER, "api_base") or ""
-	if saved != API_BASE and saved.lower() in ("", API_BASE):
-		frappe.get_doc("LLM Provider", LLM_PROVIDER).db_set("api_base", API_BASE)
 	if not frappe.db.exists("LLM", DEFAULT_LLM):
 		frappe.get_doc({
 			"doctype": "LLM", "name": DEFAULT_LLM, "title": "Rapid Router Qwen 4 35B Vision", "provider": LLM_PROVIDER,
 			"enabled": 1, "supports_vision": 1, "size": "Medium",
 		}).insert(ignore_permissions=True)
+	correct_address("LLM Provider", LLM_PROVIDER, "api_base")
+
+	if not frappe.db.exists("DocType", "Flow Model"):
+		return
+	if not frappe.db.exists("Flow Model", DEFAULT_LLM):
+		frappe.get_doc({
+			"doctype": "Flow Model", "title": DEFAULT_LLM, "enabled": 1, "base_url": API_BASE,
+			"model_id": "custom_openai/" + DEFAULT_LLM.partition("/")[2],
+			"extra_params": json.dumps({"extra_body": {"reasoning_effort": "none"}}),
+		}).insert(ignore_permissions=True)
+	correct_address("Flow Model", DEFAULT_LLM, "base_url")
+
+
+def correct_address(doctype: str, name: str, field: str) -> None:
+	"""Undo the capitals that the case format of this app may have put in the address, here or before
+	this version. An address that was changed on purpose is kept."""
+	saved = frappe.db.get_value(doctype, name, field) or ""
+	if saved != API_BASE and saved.lower() == API_BASE:
+		frappe.get_doc(doctype, name).db_set(field, API_BASE)
 
 
 def ensure_scan_agent(title: str, setting: str, prompt: str, output_schema: dict, image_variable: str) -> None:
