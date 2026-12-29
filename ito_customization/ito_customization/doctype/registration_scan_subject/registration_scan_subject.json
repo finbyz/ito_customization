@@ -1,0 +1,78 @@
+{
+ "actions": [],
+ "creation": "2026-12-29 18:30:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "subject",
+  "slot",
+  "exam_date",
+  "students",
+  "written_total",
+  "in_erp"
+ ],
+ "fields": [
+  {
+   "fieldname": "subject",
+   "fieldtype": "Link",
+   "label": "Subject",
+   "options": "School Subject",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 3
+  },
+  {
+   "fieldname": "slot",
+   "fieldtype": "Select",
+   "label": "Slot",
+   "options": "\nA\nB\nC",
+   "in_list_view": 1,
+   "columns": 1
+  },
+  {
+   "fieldname": "exam_date",
+   "fieldtype": "Date",
+   "label": "Exam Date in ERP",
+   "in_list_view": 1,
+   "columns": 2,
+   "read_only": 1
+  },
+  {
+   "fieldname": "students",
+   "fieldtype": "Int",
+   "label": "Students",
+   "in_list_view": 1,
+   "columns": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "written_total",
+   "fieldtype": "Int",
+   "label": "Total on the Form",
+   "in_list_view": 1,
+   "columns": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "in_erp",
+   "fieldtype": "Data",
+   "label": "In ERP Now",
+   "in_list_view": 1,
+   "columns": 2,
+   "read_only": 1
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-29 18:30:00.000000",
+ "modified_by": "Administrator",
+ "module": "ITO Customization",
+ "name": "Registration Scan Subject",
+ "owner": "Administrator",
+ "permissions": [],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

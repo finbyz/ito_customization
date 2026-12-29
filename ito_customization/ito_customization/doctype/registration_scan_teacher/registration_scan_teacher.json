@@ -1,0 +1,75 @@
+{
+ "actions": [],
+ "creation": "2026-12-29 18:30:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "role",
+  "teacher_name",
+  "mobile",
+  "email",
+  "in_erp",
+  "save_teacher"
+ ],
+ "fields": [
+  {
+   "fieldname": "role",
+   "fieldtype": "Link",
+   "label": "Role",
+   "options": "School Subject",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "teacher_name",
+   "fieldtype": "Data",
+   "label": "Name on the Form",
+   "in_list_view": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "mobile",
+   "fieldtype": "Data",
+   "label": "Mobile",
+   "in_list_view": 1,
+   "columns": 1
+  },
+  {
+   "fieldname": "email",
+   "fieldtype": "Data",
+   "label": "E-mail",
+   "in_list_view": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "in_erp",
+   "fieldtype": "Data",
+   "label": "In ERP Now",
+   "in_list_view": 1,
+   "columns": 2,
+   "read_only": 1
+  },
+  {
+   "fieldname": "save_teacher",
+   "fieldtype": "Check",
+   "label": "Save",
+   "default": "1",
+   "in_list_view": 1,
+   "columns": 1
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-29 18:30:00.000000",
+ "modified_by": "Administrator",
+ "module": "ITO Customization",
+ "name": "Registration Scan Teacher",
+ "owner": "Administrator",
+ "permissions": [],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

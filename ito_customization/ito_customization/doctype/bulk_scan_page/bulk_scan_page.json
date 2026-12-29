@@ -1,0 +1,140 @@
+{
+ "actions": [],
+ "creation": "2026-12-29 17:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "links": [],
+ "modified": "2026-12-29 17:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "ITO Customization",
+ "owner": "Administrator",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "row_format": "Dynamic",
+ "name": "Bulk Scan Page",
+ "istable": 1,
+ "editable_grid": 1,
+ "permissions": [],
+ "fields": [
+  {
+   "fieldname": "page_no",
+   "fieldtype": "Int",
+   "label": "Page",
+   "in_list_view": 1,
+   "columns": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "form_no",
+   "fieldtype": "Int",
+   "label": "Form",
+   "in_list_view": 1,
+   "columns": 1,
+   "description": "Pages with the same number belong together",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "page_type",
+   "fieldtype": "Data",
+   "label": "Page Type",
+   "in_list_view": 1,
+   "columns": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "\nRead\nSaved\nNeeds School\nSkipped\nNot Read",
+   "in_list_view": 1,
+   "columns": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "school",
+   "fieldtype": "Link",
+   "label": "School",
+   "options": "Customer",
+   "in_list_view": 1,
+   "columns": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "reference_doctype",
+   "fieldtype": "Link",
+   "label": "Document Type",
+   "options": "DocType",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "reference_name",
+   "fieldtype": "Dynamic Link",
+   "label": "Saved As",
+   "options": "reference_doctype",
+   "in_list_view": 1,
+   "columns": 2,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "message",
+   "fieldtype": "Small Text",
+   "label": "Message",
+   "in_list_view": 1,
+   "columns": 3,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "suggested_school",
+   "fieldtype": "Link",
+   "label": "Suggested School",
+   "options": "Customer",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "input_tokens",
+   "fieldtype": "Int",
+   "label": "Input Tokens",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "output_tokens",
+   "fieldtype": "Int",
+   "label": "Output Tokens",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "reading",
+   "fieldtype": "Long Text",
+   "label": "Reading",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  }
+ ],
+ "field_order": [
+  "page_no",
+  "form_no",
+  "page_type",
+  "status",
+  "school",
+  "reference_doctype",
+  "reference_name",
+  "message",
+  "suggested_school",
+  "input_tokens",
+  "output_tokens",
+  "reading"
+ ]
+}

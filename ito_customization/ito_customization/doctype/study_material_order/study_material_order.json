@@ -9,11 +9,64 @@
  "field_order": [
   "customer",
   "customer_name",
+  "is_submitted",
+  "header_column",
   "academic_year",
   "order_date",
   "round",
-  "is_submitted",
-  "select_books"
+  "order_check_section",
+  "scan_status",
+  "review_notes",
+  "order_totals_section",
+  "total_copies",
+  "cb_totals_1",
+  "total_amount",
+  "cb_totals_2",
+  "written_amount",
+  "books_section",
+  "select_books",
+  "payment_section",
+  "payment_mode",
+  "payment_amount",
+  "cb_payment_1",
+  "payment_reference",
+  "payment_date",
+  "cb_payment_2",
+  "payment_bank",
+  "paid_to_bank",
+  "form_school_section",
+  "form_type",
+  "form_school_name",
+  "form_school_code",
+  "form_gstin",
+  "form_phone",
+  "form_whatsapp_no",
+  "form_email",
+  "cb_school_1",
+  "form_address",
+  "form_city",
+  "form_taluka",
+  "form_district",
+  "form_state",
+  "form_pincode",
+  "cb_school_2",
+  "contact_person",
+  "contact_mobile",
+  "contact_email",
+  "principal_name",
+  "principal_mobile",
+  "principal_email",
+  "ito_coordinator",
+  "scan_section",
+  "scan_preview",
+  "scan_file",
+  "scan_details_section",
+  "ai_model",
+  "cb_scan_1",
+  "input_tokens",
+  "output_tokens",
+  "cb_scan_2",
+  "ai_cost"
  ],
  "fields": [
   {
@@ -26,10 +79,22 @@
    "in_standard_filter": 1
   },
   {
-   "fieldname": "select_books",
-   "fieldtype": "Table",
-   "label": "Select Books",
-   "options": "Books Selection CT"
+   "fetch_from": "customer.customer_name",
+   "fieldname": "customer_name",
+   "fieldtype": "Data",
+   "label": "Customer Name"
+  },
+  {
+   "default": "0",
+   "fieldname": "is_submitted",
+   "fieldtype": "Check",
+   "label": "Is Submitted",
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "header_column",
+   "fieldtype": "Column Break"
   },
   {
    "fetch_from": "customer.custom_current_academic_year",
@@ -53,24 +118,339 @@
    "in_standard_filter": 1
   },
   {
-   "default": "0",
-   "fieldname": "is_submitted",
-   "fieldtype": "Check",
-   "label": "Is Submitted",
-   "in_list_view": 1,
-   "in_standard_filter": 1
+   "fieldname": "order_check_section",
+   "fieldtype": "Section Break",
+   "label": "Check These",
+   "depends_on": "eval:doc.scan_file"
   },
   {
-   "fetch_from": "customer.customer_name",
-   "fieldname": "customer_name",
+   "fieldname": "scan_status",
+   "fieldtype": "Select",
+   "label": "Scan Status",
+   "options": "\nNeeds Review\nRead\nReviewed",
+   "in_standard_filter": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "review_notes",
+   "fieldtype": "Small Text",
+   "label": "Review Notes",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "order_totals_section",
+   "fieldtype": "Section Break",
+   "label": "Order Total",
+   "depends_on": "eval:doc.scan_file"
+  },
+  {
+   "fieldname": "total_copies",
+   "fieldtype": "Int",
+   "label": "Total Copies",
+   "description": "Sum of the books below",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "cb_totals_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "total_amount",
+   "fieldtype": "Currency",
+   "label": "Total Amount",
+   "options": "INR",
+   "description": "Copies at the prices set on the subjects",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "cb_totals_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "written_amount",
+   "fieldtype": "Currency",
+   "label": "Amount Written on the Form",
+   "options": "INR",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "books_section",
+   "fieldtype": "Section Break",
+   "label": "Books"
+  },
+  {
+   "fieldname": "select_books",
+   "fieldtype": "Table",
+   "label": "Select Books",
+   "options": "Books Selection CT"
+  },
+  {
+   "fieldname": "payment_section",
+   "fieldtype": "Section Break",
+   "label": "Payment Written on the Form",
+   "depends_on": "eval:doc.scan_file"
+  },
+  {
+   "fieldname": "payment_mode",
+   "fieldtype": "Select",
+   "label": "Payment Mode",
+   "options": "\nDD\nNEFT/RTGS/Transfer\nCash Deposit\nQR Code/UPI",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "payment_amount",
+   "fieldtype": "Currency",
+   "label": "Amount Paid",
+   "options": "INR",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "cb_payment_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "payment_reference",
    "fieldtype": "Data",
-   "label": "Customer Name"
+   "label": "DD / UTR / Transaction No",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "payment_date",
+   "fieldtype": "Date",
+   "label": "Payment Date",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "cb_payment_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "payment_bank",
+   "fieldtype": "Data",
+   "label": "Bank Name",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "paid_to_bank",
+   "fieldtype": "Select",
+   "label": "Paid To",
+   "options": "\nSBI\nHDFC Bank\nCanara Bank",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "form_school_section",
+   "fieldtype": "Section Break",
+   "label": "School Details Written on the Form",
+   "depends_on": "eval:doc.scan_file",
+   "collapsible": 1,
+   "description": "For checking only, the Customer is not changed."
+  },
+  {
+   "fieldname": "form_type",
+   "fieldtype": "Select",
+   "label": "Form",
+   "options": "\nSchool\nLittle Champ",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "form_school_name",
+   "fieldtype": "Data",
+   "label": "School Name",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "form_school_code",
+   "fieldtype": "Data",
+   "label": "School Code",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "form_gstin",
+   "fieldtype": "Data",
+   "label": "GST No",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "form_phone",
+   "fieldtype": "Data",
+   "label": "School Phone",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "form_whatsapp_no",
+   "fieldtype": "Data",
+   "label": "WhatsApp No",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "form_email",
+   "fieldtype": "Data",
+   "label": "School Email",
+   "no_copy": 1,
+   "options": "Email"
+  },
+  {
+   "fieldname": "cb_school_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "form_address",
+   "fieldtype": "Small Text",
+   "label": "Address",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "form_city",
+   "fieldtype": "Data",
+   "label": "City / Town",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "form_taluka",
+   "fieldtype": "Data",
+   "label": "Taluka",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "form_district",
+   "fieldtype": "Data",
+   "label": "District",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "form_state",
+   "fieldtype": "Data",
+   "label": "State",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "form_pincode",
+   "fieldtype": "Data",
+   "label": "Pin Code",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "cb_school_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "contact_person",
+   "fieldtype": "Data",
+   "label": "Contact Person / Coordinator",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "contact_mobile",
+   "fieldtype": "Data",
+   "label": "Contact Mobile",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "contact_email",
+   "fieldtype": "Data",
+   "label": "Contact Email",
+   "no_copy": 1,
+   "options": "Email"
+  },
+  {
+   "fieldname": "principal_name",
+   "fieldtype": "Data",
+   "label": "Principal",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "principal_mobile",
+   "fieldtype": "Data",
+   "label": "Principal Mobile",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "principal_email",
+   "fieldtype": "Data",
+   "label": "Principal Email",
+   "no_copy": 1,
+   "options": "Email"
+  },
+  {
+   "fieldname": "ito_coordinator",
+   "fieldtype": "Data",
+   "label": "Indian Talent Co-ordinator",
+   "no_copy": 1
+  },
+  {
+   "fieldname": "scan_section",
+   "fieldtype": "Section Break",
+   "label": "Scanned Form",
+   "depends_on": "eval:doc.scan_file"
+  },
+  {
+   "fieldname": "scan_preview",
+   "fieldtype": "HTML"
+  },
+  {
+   "fieldname": "scan_file",
+   "fieldtype": "Data",
+   "label": "Scan File",
+   "length": 255,
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "scan_details_section",
+   "fieldtype": "Section Break",
+   "label": "Scan Details",
+   "depends_on": "eval:doc.scan_file",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "ai_model",
+   "fieldtype": "Data",
+   "label": "AI Model",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "cb_scan_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "input_tokens",
+   "fieldtype": "Int",
+   "label": "Input Tokens",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "output_tokens",
+   "fieldtype": "Int",
+   "label": "Output Tokens",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "cb_scan_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "ai_cost",
+   "fieldtype": "Float",
+   "label": "AI Cost (₹)",
+   "precision": "4",
+   "description": "Estimate from the prices in ITO AI Settings, all scans of this order",
+   "read_only": 1,
+   "no_copy": 1
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-12-22 18:00:00.000000",
+ "modified": "2026-12-29 16:00:00.000000",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "Study Material Order",

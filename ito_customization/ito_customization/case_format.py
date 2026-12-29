@@ -26,6 +26,14 @@ SYSTEM_SKIP = {
     "Activity Log",
     "Access Log",
     "Deleted Document",
+    # Sheet numbers, roll numbers and names are kept exactly as they are on the scanned sheet.
+    "OMR Sheet",
+    # Kept as written on the form; the format is applied when the school is saved.
+    "School Registration Scan",
+    "Registration Scan Change",
+    "Registration Scan Teacher",
+    "Registration Scan Subject",
+    "Registration Scan Class",
     # Event text is printed exactly as typed (e.g. "ITO", "9c"), and detail keys are used in templates.
     "ITO Event",
     "ITO Event Detail",
@@ -60,6 +68,11 @@ SKIP_FIELDNAMES = {
     # School codes (LCKA0001) are codes too. The ITO code field is unique and so already skipped;
     # the Little Champ one is not, and title case made it "Lcka0001".
     "custom_school_code",
+    # Written on a scanned book order form: codes, bank names and payment references.
+    "form_school_code",
+    "form_gstin",
+    "payment_reference",
+    "payment_bank",
 }
 # Framework modules whose doctypes (and their child tables) must never be re-cased.
 SKIP_MODULES = {

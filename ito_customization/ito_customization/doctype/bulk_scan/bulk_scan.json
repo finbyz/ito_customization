@@ -1,0 +1,193 @@
+{
+ "actions": [],
+ "creation": "2026-12-29 17:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "links": [],
+ "modified": "2026-12-29 20:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "ITO Customization",
+ "owner": "Administrator",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "row_format": "Dynamic",
+ "name": "Bulk Scan",
+ "autoname": "BSCAN-.#####",
+ "naming_rule": "Expression (old style)",
+ "description": "One PDF with the scanned forms of many schools",
+ "fields": [
+  {
+   "fieldname": "scan_type",
+   "fieldtype": "Select",
+   "label": "Scan Type",
+   "options": "OMR\nBook Order\nSchool Registration",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "academic_year",
+   "fieldtype": "Link",
+   "label": "Academic Year",
+   "options": "School Academic Year",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "round",
+   "fieldtype": "Select",
+   "label": "Olympiad Round",
+   "options": "1\n2",
+   "default": "1",
+   "in_list_view": 1,
+   "depends_on": "eval:doc.scan_type!='School Registration'",
+   "mandatory_depends_on": "eval:doc.scan_type!='School Registration'"
+  },
+  {
+   "fieldname": "column_break_status",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "Draft\nRunning\nStopped\nNeeds School\nCompleted",
+   "default": "Draft",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "file_label",
+   "fieldtype": "Data",
+   "label": "File",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "pages",
+   "fieldtype": "Int",
+   "label": "Pages",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "message",
+   "fieldtype": "Small Text",
+   "label": "Message",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "summary_section",
+   "fieldtype": "Section Break",
+   "label": "Summary",
+   "depends_on": "eval:doc.status!='Draft'"
+  },
+  {
+   "fieldname": "pages_done",
+   "fieldtype": "Int",
+   "label": "Pages Read",
+   "in_list_view": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "documents_created",
+   "fieldtype": "Int",
+   "label": "Documents Saved",
+   "in_list_view": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "column_break_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "needs_school",
+   "fieldtype": "Int",
+   "label": "Forms Without a School",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "column_break_3",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "ai_cost",
+   "fieldtype": "Float",
+   "label": "AI Cost (\u20b9)",
+   "precision": "4",
+   "description": "Estimate from the prices in ITO AI Settings",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "results_section",
+   "fieldtype": "Section Break",
+   "label": "Pages",
+   "depends_on": "eval:doc.status!='Draft'"
+  },
+  {
+   "fieldname": "results",
+   "fieldtype": "Table",
+   "label": "Results",
+   "options": "Bulk Scan Page",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "scan_file",
+   "fieldtype": "Link",
+   "label": "Scan File",
+   "options": "File",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  }
+ ],
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "field_order": [
+  "scan_type",
+  "academic_year",
+  "round",
+  "column_break_status",
+  "status",
+  "file_label",
+  "pages",
+  "message",
+  "summary_section",
+  "pages_done",
+  "column_break_1",
+  "documents_created",
+  "column_break_2",
+  "needs_school",
+  "column_break_3",
+  "ai_cost",
+  "results_section",
+  "results",
+  "scan_file"
+ ]
+}

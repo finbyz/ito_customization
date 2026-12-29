@@ -728,6 +728,18 @@
    {
     "document_type": "Period Closing Voucher",
     "field_name": "remarks"
+   },
+   {
+    "document_type": "LLM Provider",
+    "field_name": "api_base"
+   },
+   {
+    "document_type": "Flow Provider",
+    "field_name": "base_url"
+   },
+   {
+    "document_type": "Flow Model",
+    "field_name": "base_url"
    }
   ],
   "include_small_text": 1,

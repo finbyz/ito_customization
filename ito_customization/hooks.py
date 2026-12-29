@@ -26,7 +26,13 @@ fixtures = [
     {"dt": "Case Format Settings"},
 ]
 
-after_migrate = "ito_customization.ito_customization.student_agent_setup.ensure_student_list_agent"
+after_migrate = [
+    "ito_customization.ito_customization.student_agent_setup.ensure_student_list_agent",
+    "ito_customization.ito_customization.omr_agent_setup.ensure_rapid_router",
+    "ito_customization.ito_customization.omr_agent_setup.ensure_omr_sheet_agent",
+    "ito_customization.ito_customization.book_order_agent_setup.ensure_book_order_agent",
+    "ito_customization.ito_customization.registration_agent_setup.ensure_registration_agent",
+]
 
 # Includes in <head>
 # ------------------
@@ -34,8 +40,11 @@ after_migrate = "ito_customization.ito_customization.student_agent_setup.ensure_
 # include js, css files in header of desk.html
 app_include_css = "/assets/ito_customization/css/web_forms_registration.css"
 # Not a bundle, so the URL has no hash: Cloudflare caches /assets for a year.
-# Bump ?v= whenever whatsapp_send_dialog.js changes, or browsers keep the old copy.
-app_include_js = "/assets/ito_customization/js/whatsapp_send_dialog.js?v=2026120806"
+# Bump ?v= whenever one of these files changes, or browsers keep the old copy.
+app_include_js = [
+	"/assets/ito_customization/js/whatsapp_send_dialog.js?v=2026120806",
+	"/assets/ito_customization/js/registration_scan.js?v=2026122901",
+]
 
 # Adds frappe.boot.whatsapp_doctypes: the doctypes that get a WhatsApp button (Whatomate Settings).
 boot_session = "ito_customization.ito_customization.doc_events.whatsapp_documents.boot_session"
@@ -57,7 +66,7 @@ boot_session = "ito_customization.ito_customization.doc_events.whatsapp_document
 # include js in doctype views
 doctype_js = {
 	"Lead": "public/js/lead.js",
-	"Customer": ["public/js/customer.js", "public/js/customer_bulk_import.js", "public/js/customer_connections.js"],
+	"Customer": ["public/js/customer.js", "public/js/customer_bulk_import.js", "public/js/customer_connections.js", "public/js/customer_registration_scan.js"],
 	"Sales Partner": "public/js/customer.js",
 	"HD Ticket": "public/js/hd_ticket.js",
 	"Sales Invoice": "public/js/sales_invoice.js",
@@ -262,7 +271,8 @@ scheduler_events = {
 
 override_doctype_class = {
 	"Customer": "ito_customization.ito_customization.override.custom_customer.CustomCustomer",
-    "Item": "ito_customization.ito_customization.override.item.CustomItem"
+    "Item": "ito_customization.ito_customization.override.item.CustomItem",
+	"LLM": "ito_customization.ito_customization.override.rapid_router_llm.RapidRouterLLM",
 }
 
 # Overriding Methods
@@ -291,7 +301,8 @@ override_doctype_dashboards = {
 # Ignore links to specified DocTypes when deleting documents
 # -----------------------------------------------------------
 
-# ignore_links_on_delete = ["Communication", "ToDo"]
+# Scan records are a log: what was made from them can still be deleted.
+ignore_links_on_delete = ["Bulk Scan Page", "School Registration Scan"]
 
 # Request Events
 # ----------------

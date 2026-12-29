@@ -1,0 +1,66 @@
+{
+ "actions": [],
+ "creation": "2026-12-29 18:30:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "field_label",
+  "in_erp",
+  "on_form",
+  "use_form",
+  "target"
+ ],
+ "fields": [
+  {
+   "fieldname": "field_label",
+   "fieldtype": "Data",
+   "label": "Detail",
+   "in_list_view": 1,
+   "columns": 2,
+   "read_only": 1
+  },
+  {
+   "fieldname": "in_erp",
+   "fieldtype": "Small Text",
+   "label": "In ERP Now",
+   "in_list_view": 1,
+   "columns": 3,
+   "read_only": 1
+  },
+  {
+   "fieldname": "on_form",
+   "fieldtype": "Small Text",
+   "label": "On the Form",
+   "in_list_view": 1,
+   "columns": 3,
+   "read_only": 1
+  },
+  {
+   "fieldname": "use_form",
+   "fieldtype": "Check",
+   "label": "Use Form",
+   "in_list_view": 1,
+   "columns": 1
+  },
+  {
+   "fieldname": "target",
+   "fieldtype": "Data",
+   "label": "Target",
+   "hidden": 1,
+   "read_only": 1
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-29 18:30:00.000000",
+ "modified_by": "Administrator",
+ "module": "ITO Customization",
+ "name": "Registration Scan Change",
+ "owner": "Administrator",
+ "permissions": [],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

@@ -12,7 +12,14 @@
   "school_code",
   "column_break_oyqp",
   "status",
-  "round"
+  "round",
+  "academic_year",
+  "scanned_sheets_section",
+  "sheets_scanned",
+  "column_break_sheets",
+  "sheets_to_review",
+  "column_break_cost",
+  "total_ai_cost"
  ],
  "fields": [
   {
@@ -55,12 +62,60 @@
    "options": "\n1\n2",
    "in_list_view": 1,
    "in_standard_filter": 1
+  },
+  {
+   "fieldname": "academic_year",
+   "fieldtype": "Link",
+   "label": "Academic Year",
+   "options": "School Academic Year",
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "scanned_sheets_section",
+   "fieldtype": "Section Break",
+   "label": "Scanned Sheets"
+  },
+  {
+   "fieldname": "sheets_scanned",
+   "fieldtype": "Int",
+   "label": "Sheets Scanned",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "column_break_sheets",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "sheets_to_review",
+   "fieldtype": "Int",
+   "label": "Sheets to Review",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "column_break_cost",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "total_ai_cost",
+   "fieldtype": "Float",
+   "precision": "4",
+   "label": "Total AI Cost (\u20b9)",
+   "description": "Estimate, all pages read by AI for this OMR",
+   "read_only": 1,
+   "no_copy": 1
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
- "links": [],
- "modified": "2026-11-26 16:00:00",
+ "links": [
+  {
+   "link_doctype": "OMR Sheet",
+   "link_fieldname": "omr"
+  }
+ ],
+ "modified": "2026-12-29 14:30:00.000000",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "OMR",

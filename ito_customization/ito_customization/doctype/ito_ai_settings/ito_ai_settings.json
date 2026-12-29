@@ -5,7 +5,16 @@
  "engine": "InnoDB",
  "field_order": [
   "student_list_agent",
-  "student_list_llm"
+  "student_list_llm",
+  "omr_sheet_agent",
+  "book_order_agent",
+  "registration_form_agent",
+  "ai_cost_section",
+  "ai_input_price",
+  "column_break_output_price",
+  "ai_output_price",
+  "column_break_rate",
+  "usd_to_inr"
  ],
  "fields": [
   {
@@ -22,11 +31,67 @@
    "fieldtype": "Link",
    "label": "Student List LLM Override",
    "options": "LLM"
+  },
+  {
+   "fieldname": "omr_sheet_agent",
+   "fieldtype": "Link",
+   "label": "OMR Sheet Agent",
+   "options": "AI Agent",
+   "description": "Reads scanned OMR answer sheets. Created automatically with a Rapid Router model."
+  },
+  {
+   "fieldname": "book_order_agent",
+   "fieldtype": "Link",
+   "options": "AI Agent",
+   "label": "Book Order Agent",
+   "description": "Reads scanned book order forms. Created automatically with a Rapid Router model."
+  },
+  {
+   "fieldname": "registration_form_agent",
+   "fieldtype": "Link",
+   "options": "AI Agent",
+   "label": "School Registration Agent",
+   "description": "Reads scanned School Registration Forms. Created automatically with a Rapid Router model."
+  },
+  {
+   "fieldname": "ai_cost_section",
+   "fieldtype": "Section Break",
+   "label": "AI Cost",
+   "description": "Used to estimate the cost of OMR, book order and registration form scans. Change these when the model of the agents or its price changes."
+  },
+  {
+   "fieldname": "ai_input_price",
+   "fieldtype": "Float",
+   "precision": "4",
+   "non_negative": 1,
+   "label": "Input Price ($ per 10 lakh tokens)"
+  },
+  {
+   "fieldname": "column_break_output_price",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "ai_output_price",
+   "fieldtype": "Float",
+   "precision": "4",
+   "non_negative": 1,
+   "label": "Output Price ($ per 10 lakh tokens)"
+  },
+  {
+   "fieldname": "column_break_rate",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "usd_to_inr",
+   "fieldtype": "Float",
+   "precision": "2",
+   "non_negative": 1,
+   "label": "₹ per Dollar"
   }
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-11-04 10:00:00.000000",
+ "modified": "2026-12-29 18:30:00.000000",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "ITO AI Settings",

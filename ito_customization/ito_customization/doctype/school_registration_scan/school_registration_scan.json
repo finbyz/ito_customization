@@ -1,0 +1,569 @@
+{
+ "actions": [],
+ "autoname": "REGSCAN-.#####",
+ "creation": "2026-12-29 18:30:00.000000",
+ "description": "A scanned School Registration Form, checked by a person before the school is updated",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "customer",
+  "customer_name",
+  "exam_schedule",
+  "academic_year",
+  "column_break_status",
+  "status",
+  "sales_invoice",
+  "approved_by",
+  "approved_on",
+  "notes_section",
+  "open_points",
+  "review_notes",
+  "column_break_notes",
+  "erp_notes",
+  "approval_notes",
+  "changes_section",
+  "changes",
+  "exams_section",
+  "subjects",
+  "total_students",
+  "classes",
+  "books_section",
+  "create_book_order",
+  "study_material_order",
+  "book_copies",
+  "column_break_books",
+  "book_lines",
+  "book_reading",
+  "teachers_section",
+  "teachers",
+  "school_section",
+  "form_school_code",
+  "form_school_name",
+  "form_address",
+  "form_city",
+  "form_taluka",
+  "form_district",
+  "form_state",
+  "form_pincode",
+  "column_break_school",
+  "form_gstin",
+  "form_board",
+  "form_board_other",
+  "form_phone",
+  "form_phone_2",
+  "form_email",
+  "form_student_strength",
+  "form_running_classes",
+  "ito_coordinator",
+  "payment_section",
+  "written_registrations",
+  "free_registrations",
+  "written_amount",
+  "paid_to_bank",
+  "column_break_payment",
+  "payment_mode",
+  "payment_reference",
+  "payment_date",
+  "payment_bank",
+  "payment_amount",
+  "scan_section",
+  "scan_preview",
+  "cost_section",
+  "ai_model",
+  "ai_cost",
+  "column_break_cost",
+  "input_tokens",
+  "output_tokens",
+  "scan_file"
+ ],
+ "fields": [
+  {
+   "fieldname": "customer",
+   "fieldtype": "Link",
+   "label": "School",
+   "options": "Customer",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "description": "Leave empty for a new school: approving creates it."
+  },
+  {
+   "fieldname": "customer_name",
+   "fieldtype": "Data",
+   "label": "School Name in ERP",
+   "fetch_from": "customer.customer_name",
+   "read_only": 1
+  },
+  {
+   "fieldname": "exam_schedule",
+   "fieldtype": "Link",
+   "label": "Exam Schedule",
+   "options": "Yearly Exam Date"
+  },
+  {
+   "fieldname": "academic_year",
+   "fieldtype": "Link",
+   "label": "Academic Year",
+   "options": "School Academic Year",
+   "fetch_from": "exam_schedule.academic_year",
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "column_break_status",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "label": "Status",
+   "options": "Draft\nTo Review\nApproved",
+   "default": "Draft",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "sales_invoice",
+   "fieldtype": "Link",
+   "label": "Registration Invoice",
+   "options": "Sales Invoice",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "approved_by",
+   "fieldtype": "Link",
+   "label": "Approved By",
+   "options": "User",
+   "depends_on": "approved_by",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "approved_on",
+   "fieldtype": "Datetime",
+   "label": "Approved On",
+   "depends_on": "approved_by",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "notes_section",
+   "fieldtype": "Section Break",
+   "label": "Points to Check",
+   "depends_on": "eval:doc.scan_file"
+  },
+  {
+   "fieldname": "open_points",
+   "fieldtype": "Int",
+   "label": "Points to Check",
+   "in_list_view": 1,
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "Forms of known schools with 0 points can be approved together from the list"
+  },
+  {
+   "fieldname": "review_notes",
+   "fieldtype": "Small Text",
+   "label": "From the Form",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "column_break_notes",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "erp_notes",
+   "fieldtype": "Small Text",
+   "label": "Compared with ERP",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "approval_notes",
+   "fieldtype": "Small Text",
+   "label": "After Approval",
+   "depends_on": "approval_notes",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "changes_section",
+   "fieldtype": "Section Break",
+   "label": "Changes to the School",
+   "depends_on": "eval:doc.customer && doc.scan_file",
+   "description": "Only ticked rows change the school. A detail that is empty in ERP is ticked for you."
+  },
+  {
+   "fieldname": "changes",
+   "fieldtype": "Table",
+   "options": "Registration Scan Change"
+  },
+  {
+   "fieldname": "exams_section",
+   "fieldtype": "Section Break",
+   "label": "Exams",
+   "depends_on": "eval:doc.scan_file"
+  },
+  {
+   "fieldname": "subjects",
+   "fieldtype": "Table",
+   "label": "Subjects",
+   "options": "Registration Scan Subject"
+  },
+  {
+   "fieldname": "total_students",
+   "fieldtype": "Int",
+   "label": "Total Registrations",
+   "in_list_view": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "classes",
+   "fieldtype": "Table",
+   "label": "Students per Class",
+   "options": "Registration Scan Class"
+  },
+  {
+   "fieldname": "books_section",
+   "fieldtype": "Section Break",
+   "label": "Book Order in the Same File",
+   "depends_on": "eval:doc.book_copies || doc.book_reading || doc.study_material_order"
+  },
+  {
+   "fieldname": "create_book_order",
+   "fieldtype": "Check",
+   "label": "Create Study Material Order",
+   "default": "0",
+   "no_copy": 1,
+   "depends_on": "eval:doc.status!='Approved'",
+   "description": "Made when the form is approved. The numbers are checked and corrected on the order."
+  },
+  {
+   "fieldname": "study_material_order",
+   "fieldtype": "Link",
+   "label": "Study Material Order",
+   "options": "Study Material Order",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "book_copies",
+   "fieldtype": "Int",
+   "label": "Copies Ordered",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "column_break_books",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "book_lines",
+   "fieldtype": "Small Text",
+   "label": "Books",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "book_reading",
+   "fieldtype": "Long Text",
+   "label": "Book Reading",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "teachers_section",
+   "fieldtype": "Section Break",
+   "label": "Principal and Teachers",
+   "depends_on": "eval:doc.scan_file"
+  },
+  {
+   "fieldname": "teachers",
+   "fieldtype": "Table",
+   "options": "Registration Scan Teacher"
+  },
+  {
+   "fieldname": "school_section",
+   "fieldtype": "Section Break",
+   "label": "School Details on the Form",
+   "depends_on": "eval:doc.scan_file",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "form_school_code",
+   "fieldtype": "Data",
+   "label": "School Code"
+  },
+  {
+   "fieldname": "form_school_name",
+   "fieldtype": "Data",
+   "label": "School Name",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "form_address",
+   "fieldtype": "Small Text",
+   "label": "Address"
+  },
+  {
+   "fieldname": "form_city",
+   "fieldtype": "Data",
+   "label": "City / Town"
+  },
+  {
+   "fieldname": "form_taluka",
+   "fieldtype": "Data",
+   "label": "Taluka"
+  },
+  {
+   "fieldname": "form_district",
+   "fieldtype": "Data",
+   "label": "District"
+  },
+  {
+   "fieldname": "form_state",
+   "fieldtype": "Data",
+   "label": "State"
+  },
+  {
+   "fieldname": "form_pincode",
+   "fieldtype": "Data",
+   "label": "Pin Code"
+  },
+  {
+   "fieldname": "column_break_school",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "form_gstin",
+   "fieldtype": "Data",
+   "label": "GST No."
+  },
+  {
+   "fieldname": "form_board",
+   "fieldtype": "Select",
+   "label": "Board",
+   "options": "\nCBSE\nICSE\nSTATE BOARD\nOTHER"
+  },
+  {
+   "fieldname": "form_board_other",
+   "fieldtype": "Data",
+   "label": "Other Board"
+  },
+  {
+   "fieldname": "form_phone",
+   "fieldtype": "Data",
+   "label": "Phone 1"
+  },
+  {
+   "fieldname": "form_phone_2",
+   "fieldtype": "Data",
+   "label": "Phone 2"
+  },
+  {
+   "fieldname": "form_email",
+   "fieldtype": "Data",
+   "label": "School E-mail"
+  },
+  {
+   "fieldname": "form_student_strength",
+   "fieldtype": "Int",
+   "label": "Total Student Strength",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "form_running_classes",
+   "fieldtype": "Data",
+   "label": "Running Classes Up To"
+  },
+  {
+   "fieldname": "ito_coordinator",
+   "fieldtype": "Data",
+   "label": "ITO Co-ordinator"
+  },
+  {
+   "fieldname": "payment_section",
+   "fieldtype": "Section Break",
+   "label": "Fee and Payment on the Form",
+   "depends_on": "eval:doc.scan_file",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "written_registrations",
+   "fieldtype": "Int",
+   "label": "Total Registrations Written"
+  },
+  {
+   "fieldname": "free_registrations",
+   "fieldtype": "Int",
+   "label": "Free Registrations",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "written_amount",
+   "fieldtype": "Currency",
+   "label": "Total Amount Written",
+   "options": "INR"
+  },
+  {
+   "fieldname": "paid_to_bank",
+   "fieldtype": "Select",
+   "label": "Paid to Bank",
+   "options": "\nSBI\nHDFC\nCanara Bank"
+  },
+  {
+   "fieldname": "column_break_payment",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "payment_mode",
+   "fieldtype": "Select",
+   "label": "Payment Mode",
+   "options": "\nDemand Draft (DD)\nNEFT/RTGS\nCash Deposit\nQR Code / UPI"
+  },
+  {
+   "fieldname": "payment_reference",
+   "fieldtype": "Data",
+   "label": "DD / UTR / Transaction No."
+  },
+  {
+   "fieldname": "payment_date",
+   "fieldtype": "Date",
+   "label": "Payment Date"
+  },
+  {
+   "fieldname": "payment_bank",
+   "fieldtype": "Data",
+   "label": "Bank Name"
+  },
+  {
+   "fieldname": "payment_amount",
+   "fieldtype": "Currency",
+   "label": "Payment Amount",
+   "options": "INR"
+  },
+  {
+   "fieldname": "scan_section",
+   "fieldtype": "Section Break",
+   "label": "Scanned Form",
+   "depends_on": "eval:doc.scan_file"
+  },
+  {
+   "fieldname": "scan_preview",
+   "fieldtype": "HTML"
+  },
+  {
+   "fieldname": "cost_section",
+   "fieldtype": "Section Break",
+   "label": "AI Cost",
+   "collapsible": 1,
+   "depends_on": "ai_cost"
+  },
+  {
+   "fieldname": "ai_model",
+   "fieldtype": "Data",
+   "label": "AI Model",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "ai_cost",
+   "fieldtype": "Float",
+   "label": "AI Cost (\u20b9)",
+   "precision": "4",
+   "description": "Estimate from the prices in ITO AI Settings",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "column_break_cost",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "input_tokens",
+   "fieldtype": "Int",
+   "label": "Input Tokens",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "output_tokens",
+   "fieldtype": "Int",
+   "label": "Output Tokens",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "scan_file",
+   "fieldtype": "Data",
+   "label": "Scan File",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-29 21:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "ITO Customization",
+ "name": "School Registration Scan",
+ "naming_rule": "Expression (old style)",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "share": 1,
+   "write": 1,
+   "role": "System Manager"
+  },
+  {
+   "create": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "write": 1,
+   "role": "Sales User"
+  },
+  {
+   "create": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "write": 1,
+   "role": "Sales Master Manager"
+  },
+  {
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts User"
+  },
+  {
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Accounts Manager"
+  }
+ ],
+ "row_format": "Dynamic",
+ "search_fields": "customer,form_school_name",
+ "show_title_field_in_link": 0,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "form_school_name",
+ "track_changes": 1
+}
