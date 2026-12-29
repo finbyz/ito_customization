@@ -184,3 +184,15 @@ class UnitTestRapidRouter(UnitTestCase):
 			omr_agent_setup.ensure_rapid_router()
 			self.assertEqual(omr_agent_setup.rapid_router_llm(), "rapidrouter/trial/model")
 		self.assertEqual(frappe.db.get_value("LLM Provider", "Trial Gateway", "api_base"), omr_agent_setup.API_BASE)
+
+	def test_capitalised_address_is_corrected_and_another_one_is_kept(self):
+		frappe.db.savepoint("rapid_router")
+		self.addCleanup(frappe.db.rollback, save_point="rapid_router")
+		names = {"LLM_PROVIDER": "Trial Gateway", "DEFAULT_LLM": "rapidrouter/trial/model"}
+		cases = {"Https://Rapidrouter.Ai/Api/V1": omr_agent_setup.API_BASE, "https://other.test/v1": "https://other.test/v1"}
+		with patch.multiple(omr_agent_setup, **names):
+			omr_agent_setup.ensure_rapid_router()
+			for before, after in cases.items():
+				frappe.db.set_value("LLM Provider", "Trial Gateway", "api_base", before)
+				omr_agent_setup.ensure_rapid_router()
+				self.assertEqual(frappe.db.get_value("LLM Provider", "Trial Gateway", "api_base"), after)

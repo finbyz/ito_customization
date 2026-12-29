@@ -72,9 +72,11 @@ def ensure_rapid_router() -> None:
 	if not frappe.db.exists("DocType", "LLM Provider") or not frappe.db.exists("DocType", "LLM"):
 		return
 	if not frappe.db.exists("LLM Provider", LLM_PROVIDER):
-		provider = frappe.get_doc({"doctype": "LLM Provider", "provider": LLM_PROVIDER, "api_base": API_BASE}).insert(ignore_permissions=True)
-		if provider.api_base != API_BASE:  # the case format of this app must not touch an address
-			provider.db_set("api_base", API_BASE)
+		frappe.get_doc({"doctype": "LLM Provider", "provider": LLM_PROVIDER, "api_base": API_BASE}).insert(ignore_permissions=True)
+	# The case format of this app may have capitalised the address, here or before this version.
+	saved = frappe.db.get_value("LLM Provider", LLM_PROVIDER, "api_base") or ""
+	if saved != API_BASE and saved.lower() in ("", API_BASE):
+		frappe.get_doc("LLM Provider", LLM_PROVIDER).db_set("api_base", API_BASE)
 	if not frappe.db.exists("LLM", DEFAULT_LLM):
 		frappe.get_doc({
 			"doctype": "LLM", "name": DEFAULT_LLM, "title": "Rapid Router Qwen 4 35B Vision", "provider": LLM_PROVIDER,
