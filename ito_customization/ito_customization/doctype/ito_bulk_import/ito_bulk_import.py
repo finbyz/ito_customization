@@ -15,7 +15,7 @@ RUNNING = ("Queued", "In Progress")
 # Queue states of a job that died. Retry Job is offered for these, whatever status the import shows.
 DEAD_JOB_STATES = ("failed", "stopped", "canceled")
 JOB_METHODS = ("run_import", "run_revert")
-FILTERS = ("All", "Ready", "Warnings", "Errors", "New", "Updates", "Imported", "Reverted")
+FILTERS = ("All", "Ready", "Warnings", "Errors", "Failed", "New", "Updates", "Imported", "Reverted")
 PAGE_LENGTH = 50
 # Form buttons run through run_action, so the browser never sends the rows back.
 ACTIONS = (
@@ -30,6 +30,8 @@ ACTIONS = (
 	"can_retry_job",
 	"mark_dead_job",
 )
+# These do not need the rows, so the import is opened without them.
+LIGHT_ACTIONS = ("start_import", "start_revert", "retry_job", "can_retry_job", "mark_dead_job")
 
 
 class ITOBulkImport(Document):
@@ -127,14 +129,17 @@ class ITOBulkImport(Document):
 		self._not_running()
 		if self.status == "Draft":
 			frappe.throw(_("Validate the file first."))
-		self._enqueue("run_import")
+		importer.clear_results(self.name)
+		self.enqueue_job("run_import")
 
 	@frappe.whitelist()
 	def start_revert(self):
 		self._not_running()
-		if not any(r.status == "Imported" and r.undo_data for r in self.rows):
+		if not frappe.db.exists(
+			"ITO Bulk Import Log", {"parent": self.name, "status": "Imported", "undo_data": ("is", "set")}
+		):
 			frappe.throw(_("There is nothing to revert."))
-		self._enqueue("run_revert")
+		self.enqueue_job("run_revert")
 
 	@frappe.whitelist()
 	def can_retry_job(self):
@@ -146,36 +151,33 @@ class ITOBulkImport(Document):
 	@frappe.whitelist()
 	def mark_dead_job(self):
 		"""An import whose job died stays on Queued or In Progress and keeps saying it is running.
-		Say what happened instead: Failed for an import, Partially Reverted for a revert. Retry Job
-		still works from either status. Returns True when the status was changed."""
+		Say what happened instead: Stopped for an import, Partially Reverted for a revert, with how many
+		schools are done and left. Retry Job goes on from either status. Returns True when the status
+		was changed."""
 		self.check_permission("write")
 		if self.status not in RUNNING:
 			return False
 		method = self._retry_method()
 		if not method:
 			return False
-		self.db_set(
-			{
-				"status": "Failed" if method == "run_import" else "Partially Reverted",
-				"summary": _("The background job stopped before it finished. Use Retry Job to run it again."),
-			}
-		)
+		self.db_set(importer.stopped_values(self.name, method))
 		return True
 
 	@frappe.whitelist()
 	def retry_job(self):
-		"""Run the background job of this import again after it failed. Whatever the import's status
-		is, only the job's state in the queue decides: a job that is queued or running is not started
-		twice."""
+		"""Go on with the job of this import after it stopped: rows that already have a result are not
+		done again. Whatever the import's status is, only the job's state in the queue decides: a job
+		that is queued or running is not started twice."""
 		self.check_permission("write")
 		method = self._retry_method()
 		if not method:
 			frappe.throw(_("There is no failed background job to retry for this import."))
-		self._enqueue(method)
+		self.enqueue_job(method)
 		return method
 
 	def _job_id(self):
-		return f"ito_bulk_import::{self.name}"
+		"""The last job of this import. The first part of a run has the plain id, see enqueue_job."""
+		return self.get("job_id") or f"ito_bulk_import::{self.name}"
 
 	def _retry_method(self):
 		"""The job method (run_import or run_revert) to run again, or None when the last job did not
@@ -194,30 +196,43 @@ class ITOBulkImport(Document):
 	def _lost_job_method(self):
 		"""The job to run again when the queue has no record of it. A running job always has a record,
 		so an import still on Queued or In Progress without one is dead, once it is not brand new.
-		If any row is Reverted the job was a revert, otherwise it was an import. A wrong guess is
-		harmless: an import skips the schools already imported, so it does nothing to a half
-		reverted import, which the user can then revert again."""
+		For an import that ran before the method was kept: if any row is Reverted the job was a revert,
+		otherwise it was an import."""
 		if self.status == "Partially Reverted":
 			return "run_revert"
-		if self.status == "Failed":
+		if self.status in ("Failed", "Stopped"):
 			return "run_import"
 		if self.status not in RUNNING:
 			return None
 		if (frappe.utils.now_datetime() - frappe.utils.get_datetime(self.modified)).total_seconds() < 120:
 			return None  # just queued, the job may not be in the queue yet
+		if self.get("job_method") in JOB_METHODS:
+			return self.job_method
 		reverting = frappe.db.exists("ITO Bulk Import Log", {"parent": self.name, "status": "Reverted"})
 		return "run_revert" if reverting else "run_import"
 
-	def _enqueue(self, method):
-		self.db_set("status", "Queued")
+	def enqueue_job(self, method, part=1, **kwargs):
+		"""Queue the job, or the next part of a running one. A running job cannot queue its own id
+		again, so each part has its own."""
+		job_id = f"ito_bulk_import::{self.name}" + (f"::{part}" if part > 1 else "")
 		frappe.enqueue(
 			f"ito_customization.ito_customization.bulk_registration_import.{method}",
 			queue="long",
-			timeout=3600,
+			timeout=importer.JOB_TIMEOUT,
 			import_name=self.name,
-			job_id=self._job_id(),
+			part=part,
+			job_id=job_id,
 			deduplicate=True,
 			enqueue_after_commit=True,
+			**kwargs,
+		)
+		self.db_set(
+			{
+				"status": "Queued",
+				"summary": _("Waiting in the background queue."),
+				"job_id": job_id,
+				"job_method": method,
+			}
 		)
 
 
@@ -240,7 +255,7 @@ def _matches(name: str, status: str, details: dict) -> bool:
 		return bool(preview and preview.get("is_new"))
 	if name == "Updates":
 		return bool(preview) and not preview.get("is_new")
-	if name in ("Imported", "Reverted"):
+	if name in ("Failed", "Imported", "Reverted"):
 		return status == name
 	return True
 
@@ -294,12 +309,29 @@ def get_rows(name: str, filter: str = "All", start: int = 0, page_length: int = 
 	}
 
 
+@frappe.whitelist()
+def get_progress(name: str) -> dict:
+	"""How far the job of this import is, for the form. Reads no row details, so it can be asked often."""
+	doc = frappe.get_lazy_doc("ITO Bulk Import", name)
+	doc.check_permission("read")
+	method = doc.job_method or ("run_revert" if doc.status in ("Reverted", "Partially Reverted") else "run_import")
+	finished = doc.status in ("Completed", "Partially Completed", "Failed") and method == "run_import"
+	running = doc.status in RUNNING
+	return {
+		"status": doc.status,
+		"method": method,
+		"running": running,
+		"stopped": running and bool(doc._retry_method()),
+		**importer.get_counts(name, method, finished),
+	}
+
+
 @frappe.whitelist(methods=["POST"])
 def run_action(name: str, action: str, args=None):
 	"""Run a form button by the record name, so the browser does not send the rows."""
 	if action not in ACTIONS:
 		frappe.throw(_("Unknown action {0}.").format(action))
-	doc = frappe.get_doc("ITO Bulk Import", name)
+	doc = (frappe.get_lazy_doc if action in LIGHT_ACTIONS else frappe.get_doc)("ITO Bulk Import", name)
 	args = frappe.parse_json(args) or {}
 	result = getattr(doc, action)(**args)
 	return result if isinstance(result, int | str) else None

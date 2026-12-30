@@ -54,6 +54,10 @@ may create School Subjects.
 
 Each imported row keeps what it created and the values it replaced, so an import can be reverted.
 
+The background job saves the result of a school on its row in the same commit as the school itself, so a
+job that stops loses nothing: Retry Job goes on with the rows that have no result yet. A big file is
+worked on in parts, each its own job (see PART_SECONDS), so it never reaches the job time limit.
+
 The sheet has a three-row header (group / sub-group / leaf, with merged cells), the same layout as
 the downloaded template. Columns are read by their header text, not by position.
 """
@@ -63,11 +67,14 @@ import difflib
 import io
 import json
 import re
+import time
 
 import frappe
 from frappe import _
 from dateutil import parser as date_parser
+from frappe.query_builder.functions import Count
 from frappe.utils import add_days, cint, flt, get_datetime, getdate, now_datetime, strip_html, validate_email_address
+from rq.timeouts import JobTimeoutException
 
 from ito_customization.ito_customization.chitrakala_student_list import GROUPS, get_group_list, is_colouring
 from ito_customization.ito_customization.doc_events.chitrakala_hall_ticket import competition_key
@@ -260,6 +267,23 @@ SHEET_PAYMENT_MODES = {"UPI": "upi", "QR": "upi", "UTR": "neft", "NEFT": "neft",
 TRANSFER_WORDS = ("IMPS", "TRANSFER", "NET BANKING", "ONLINE", "IFT", "WITHIN")
 STATE_ALIASES = {"new delhi": "Delhi", "chattisgarh": "Chhattisgarh", "chattisagarh": "Chhattisgarh", "orissa": "Odisha", "pondicherry": "Puducherry"}
 DEPOSIT_BANKS = {"SBI": "SBI", "HDFC": "HDFC", "CANARA": "Canara Bank", "CANARA BANK": "Canara Bank"}
+
+
+LOG = "ITO Bulk Import Log"
+# A job hands over to a new one after this many seconds, well before its own limit (JOB_TIMEOUT). A new
+# job also starts with fresh memory.
+PART_SECONDS = 15 * 60
+JOB_TIMEOUT = 3600
+HAND_OVER_RETRY_SECONDS = 2 * 60  # when the queue is full, go on and try to hand over again after this
+# Saving a school queues jobs (its contacts, notifications ...). When the queue is full nothing can be saved,
+# so the import waits for it instead of failing every school that is left.
+QUEUE_WAIT_SECONDS = 15
+QUEUE_WAITS = 40  # 10 minutes for one school, then the import stops and says why
+# Productivity Next queues this for every Contact that is saved, which fills the queue during an import.
+CONTACT_JOB = "productivity_next.productivity_next.doc_events.contact.update_contacts"
+CONTACTS_PER_JOB = 100
+SAVE_ATTEMPTS = 3  # a school is tried again when another job had its records locked
+ROW_SAVEPOINT = "ito_bulk_import_row"
 
 
 def _text(value) -> str:
@@ -1461,6 +1485,8 @@ def _save_part(clean, label, save):
 		save()
 		frappe.db.release_savepoint("ito_bulk_import_part")
 	except Exception as e:
+		if is_server_error(e):
+			raise  # not a problem of this record: the school is tried again, or the job stops
 		frappe.db.rollback(save_point="ito_bulk_import_part")
 		log = frappe.log_error(
 			title=f"ITO Bulk Import row {clean.row_no}: {label} not saved",
@@ -1508,7 +1534,7 @@ def _failure(e, clean, log_name) -> dict:
 def _failure_hint(e, text) -> str | None:
 	"""A plain reading of the errors that come up most."""
 	if "Too many queued background jobs" in text:
-		return _("The background queue was full at that moment. Run Start Import again later: only rows not imported yet are tried.")
+		return _("The background queue was full at that moment. Click Check Again and Start Import later: only rows not imported yet are tried.")
 	if isinstance(e, frappe.LinkValidationError) and "Row #" in text:
 		return _("A table row links to a record that does not exist (for example a teacher renamed or deleted). The row number is the table row, the name after it is the missing record.")
 	if isinstance(e, frappe.LinkValidationError):
@@ -2232,19 +2258,34 @@ def _imported_rows(doc) -> dict:
 	return {cint(r.row_no): r.as_dict(no_default_fields=True) for r in doc.get("rows") or [] if r.status == "Imported"}
 
 
+def _sheet_records(doc, corrections):
+	"""The sheet rows of this import, with the form's corrections applied."""
+	only = _school_filter(doc)
+	records = []
+	for record in read_records(doc.import_file):
+		apply_corrections(record, corrections.get(record["row_no"]))
+		if only is None or _text(record["school"].get("school_code")).upper() in only:
+			records.append(record)
+	return records
+
+
+def _seen(record, ctx) -> None:
+	"""Remember the School Code of a row that is not checked again, so a later row with it is a duplicate."""
+	code = _text(record["school"].get("school_code")).upper()
+	if ctx.is_lc and code and not code.startswith(LC_PREFIX):
+		code = LC_PREFIX + code
+	ctx.codes_seen.add(code)
+
+
 def _checked_rows(doc, skip=()):
 	"""(record, clean) for every sheet row of this import, with the form's corrections applied."""
 	ctx = build_context(doc.exam_detail)
 	_add_billing_context(ctx)
 	corrections = _corrections_by_row(doc)
-	only = _school_filter(doc)
 	result = []
-	for record in read_records(doc.import_file):
-		apply_corrections(record, corrections.get(record["row_no"]))
-		if only is not None and _text(record["school"].get("school_code")).upper() not in only:
-			continue
+	for record in _sheet_records(doc, corrections):
 		if record["row_no"] in skip:
-			ctx.codes_seen.add(_text(record["school"].get("school_code")).upper())
+			_seen(record, ctx)
 			continue
 		result.append((record, check_record(record, ctx)))
 	return ctx, result, corrections
@@ -2395,131 +2436,450 @@ def _plan_text(clean) -> str:
 	return text
 
 
-def run_import(import_name: str) -> None:
-	"""Background job: import every valid row on its own, so one bad school does not stop the rest."""
-	doc = frappe.get_doc("ITO Bulk Import", import_name)
-	doc.db_set("status", "In Progress", commit=True)
+# --------------------------------------------------------------------------------------------------
+# Progress: worked out from the rows, so it is right after a reload and after a job that was killed
+# --------------------------------------------------------------------------------------------------
 
-	kept = _imported_rows(doc)
+
+def clear_results(import_name: str) -> None:
+	"""A new import run tries every row that is not imported yet."""
+	frappe.db.set_value(
+		LOG, {"parent": import_name, "status": ("!=", "Imported")}, "result", None, update_modified=False
+	)
+
+
+def get_counts(import_name: str, method: str | None = "run_import", finished: bool = False) -> frappe._dict:
+	"""How far the job is. An import row is done when it has a result or is imported; a row of an old
+	import that finished before results were kept is done by its status. In a revert, the total is the
+	schools that were imported."""
+	log = frappe.qb.DocType(LOG)
+	groups = (
+		frappe.qb.from_(log)
+		.select(log.status, log.result, Count(log.name).as_("n"))
+		.where(log.parent == import_name)
+		.groupby(log.status, log.result)
+		.run(as_dict=True)
+	)
+	out = frappe._dict(total=0, done=0, imported=0, created=0, updated=0, skipped=0, failed=0, reverted=0)
+	for g in groups:
+		result = g.result or ({"Error": "Skipped", "Failed": "Failed"}.get(g.status) if finished else None)
+		out.total += g.n
+		out.imported += g.n if g.status == "Imported" else 0
+		out.reverted += g.n if g.status == "Reverted" else 0
+		out.done += g.n if result or g.status == "Imported" else 0
+		if result:
+			out[result.lower()] += g.n
+	if method == "run_revert":
+		out.total, out.done = out.imported + out.reverted, out.reverted
+	out.left = out.total - out.done
+	out.percent = out.done * 100 // out.total if out.total else 0
+	return out
+
+
+def stopped_values(import_name: str, method: str) -> dict:
+	"""Status and summary of an import whose job stopped before it finished."""
+	counts = get_counts(import_name, method)
+	if method == "run_revert":
+		return {
+			"status": "Partially Reverted",
+			"summary": _(
+				"The revert stopped before it finished: {0} of {1} schools are reverted, {2} are left. Use Retry Job to continue with the rest."
+			).format(counts.done, counts.total, counts.left),
+		}
+	return {
+		"status": "Stopped",
+		"summary": _(
+			"The import stopped before it finished: {0} of {1} schools are done ({2} created, {3} updated, {4} skipped, {5} failed), {6} are left. Use Retry Job to continue with the rest. Schools already done are not imported again."
+		).format(
+			counts.done, counts.total, counts.created, counts.updated, counts.skipped, counts.failed, counts.left
+		),
+	}
+
+
+# --------------------------------------------------------------------------------------------------
+# The background jobs
+# --------------------------------------------------------------------------------------------------
+
+
+def run_import(import_name: str, part: int = 1) -> None:
+	"""Background job: import every valid row on its own, so one bad school does not stop the rest."""
+	_run_job("run_import", import_name, lambda doc, contacts: _import_rows(doc, part, contacts))
+
+
+def run_revert(import_name: str, part: int = 1, after_idx: int = 0) -> None:
+	"""Background job: put back what each imported row changed."""
+	_run_job("run_revert", import_name, lambda doc, contacts: _revert_rows(doc, part, after_idx, contacts))
+
+
+def _run_job(method, import_name, work) -> None:
+	# The rows are never loaded together: 3,700 of them take about 130 MB.
+	doc = frappe.get_lazy_doc("ITO Bulk Import", import_name)
 	try:
-		ctx, checked, corrections = _checked_rows(doc, skip=kept)
+		text = _("The revert is running.") if method == "run_revert" else _("The import is running.")
+		doc.db_set({"status": "In Progress", "summary": text}, commit=True)
+		with _ContactJobs() as contacts:
+			work(doc, contacts)
+	except Exception as e:
+		# The schools done so far are saved. Say how far it came, then let the queue mark the job failed.
+		frappe.db.rollback()
+		values = stopped_values(import_name, method)
+		values["summary"] += "\n" + _("Reason: {0}").format(strip_html(str(e)) or type(e).__name__)
+		doc.db_set(values, commit=True)
+		doc.notify_update()
+		raise
+
+
+class _ContactJobs:
+	"""While an import runs, keeps the "Update Contacts" jobs of Productivity Next out of the queue and
+	queues one job for many contacts instead. Every other job is queued as usual, and so are these when
+	Productivity Next is not installed or renames its job."""
+
+	def __enter__(self):
+		self.names = {}  # a dict keeps the order and drops repeats
+		self.enqueue = frappe.enqueue
+		frappe.enqueue = self._enqueue
+		return self
+
+	def __exit__(self, *error):
+		frappe.enqueue = self.enqueue
+		if error[0] is None or issubclass(error[0], Exception):
+			frappe.db.rollback()  # the schools done are committed, a half done one is not
+			self.queue(last=True)
+
+	def _enqueue(self, method, *args, **kwargs):
+		path = method if isinstance(method, str) else f"{method.__module__}.{method.__qualname__}"
+		if path != CONTACT_JOB or not kwargs.get("contacts"):
+			return self.enqueue(method, *args, **kwargs)
+		self.names[kwargs["contacts"]] = True
+
+	def school_done(self) -> None:
+		"""Called after the commit of a school, so the job finds its contacts."""
+		if len(self.names) >= CONTACTS_PER_JOB:
+			self.queue()
+
+	def queue(self, last=False) -> None:
+		if not self.names:
+			return
+		names = list(self.names)
+		try:
+			self.enqueue(
+				"ito_customization.ito_customization.bulk_registration_import.update_call_logs",
+				queue="long",
+				contacts=names,
+			)
+		except frappe.QueueOverloaded:
+			frappe.local.message_log = []
+			if not last:
+				return  # kept, and tried again after the next school
+			update_call_logs(names)
+			frappe.db.commit()
+		self.names = {}
+
+
+def update_call_logs(contacts: list) -> None:
+	"""Background job: what Productivity Next does after a Contact is saved (link the call logs of its
+	numbers to it), for many contacts. They are read again, so one that was not saved is left out."""
+	update = frappe.get_attr(CONTACT_JOB)
+	for name in contacts:
+		if frappe.db.exists("Contact", name):
+			contact = frappe.get_doc("Contact", name)
+			update(contacts=name, phone_nos=contact.phone_nos, links=contact.links)
+
+
+def is_server_error(e) -> bool:
+	"""An error of the server at that moment (time limit, full queue, locked record), not of the data."""
+	return isinstance(e, JobTimeoutException | frappe.QueueOverloaded) or _is_lock_error(e)
+
+
+def _is_lock_error(e) -> bool:
+	"""Another job had the same record: the school can simply be tried again."""
+	return isinstance(e, frappe.QueryDeadlockError | frappe.QueryTimeoutError | frappe.TimestampMismatchError)
+
+
+def _save_row(save, on_error) -> None:
+	"""Run and commit the work of one row. An error undoes only this row and is noted on it by on_error."""
+	attempt = waits = 0
+	while True:
+		attempt += 1
+		try:
+			frappe.db.savepoint(ROW_SAVEPOINT)
+			save()
+			frappe.db.release_savepoint(ROW_SAVEPOINT)
+			frappe.db.commit()
+			return
+		except JobTimeoutException:
+			raise
+		except Exception as e:
+			try:
+				frappe.db.rollback(save_point=ROW_SAVEPOINT)
+			except Exception:
+				# A deadlock undoes the whole transaction, the savepoint with it. Earlier rows are committed.
+				frappe.db.rollback()
+			if isinstance(e, frappe.QueueOverloaded):
+				frappe.db.rollback()
+				if waits >= QUEUE_WAITS:
+					raise
+				waits += 1
+				attempt -= 1
+				time.sleep(QUEUE_WAIT_SECONDS)
+				continue
+			if attempt < SAVE_ATTEMPTS and _is_lock_error(e):
+				frappe.db.rollback()
+				time.sleep(attempt)
+				continue
+			on_error(e)
+			frappe.db.commit()
+			return
+		finally:
+			frappe.local.message_log = []
+
+
+class _PartTimer:
+	"""Says when to hand over to a new job, and hands over."""
+
+	def __init__(self, doc, method, part):
+		self.doc, self.method, self.part = doc, method, part
+		self.next = time.monotonic() + PART_SECONDS
+
+	def hand_over(self, **kwargs) -> bool:
+		if time.monotonic() < self.next:
+			return False
+		try:
+			self.doc.enqueue_job(self.method, part=self.part + 1, **kwargs)
+			frappe.db.commit()
+			return True
+		except JobTimeoutException:
+			raise
+		except Exception:
+			# For example a full queue. This job still has time, so it goes on and tries again later.
+			frappe.db.rollback()
+			frappe.local.message_log = []
+			self.next = time.monotonic() + HAND_OVER_RETRY_SECONDS
+			return False
+
+
+def _import_rows(doc, part, contacts) -> None:
+	rows = {
+		cint(r.row_no): r
+		for r in frappe.get_all(
+			LOG, {"parent": doc.name}, ["name", "row_no", "status", "result", "corrections"], limit=0
+		)
+	}
+	corrections = _corrections_by_row(frappe._dict(rows=list(rows.values())))
+	try:
+		ctx = build_context(doc.exam_detail)
+		_add_billing_context(ctx)
+		records = _sheet_records(doc, corrections)
+	except JobTimeoutException:
+		raise
 	except Exception as e:
 		frappe.db.rollback()
-		doc.reload()
 		doc.db_set({"status": "Failed", "summary": strip_html(str(e))}, commit=True)
 		_notify(doc, _("ITO Bulk Import {0} failed").format(doc.name))
 		doc.notify_update()
 		return
 
-	results = list(kept.values())
-	for record, clean in checked:
-		fixes = corrections.get(record["row_no"])
+	_prepare_rows(doc.name, rows, records)
+	timer = _PartTimer(doc, "run_import", part)
+	records.reverse()
+	while records:
+		record = records.pop()  # freed once it is done, the records of a big file take a lot of memory
+		row = rows.get(record["row_no"])
+		if row and (row.status == "Imported" or row.result):
+			_seen(record, ctx)
+			continue
+		if timer.hand_over():
+			return
+		_import_row(doc.name, record, row, ctx, corrections.get(record["row_no"]))
+		contacts.school_done()
+
+	_finish_import(doc)
+
+
+def _prepare_rows(import_name, rows, records) -> None:
+	"""Drop the rows that are no longer in the sheet's selection (the school filter was changed), and note
+	on rows imported before results were kept whether the school was created or updated."""
+	in_sheet = {record["row_no"] for record in records}
+	gone = [r.name for row_no, r in rows.items() if row_no not in in_sheet and r.status != "Imported"]
+	if gone:
+		frappe.db.delete(LOG, {"name": ("in", gone)})
+	old = {"parent": import_name, "status": "Imported", "result": ("is", "not set")}
+	frappe.db.set_value(LOG, {**old, "message": ("like", _("Created") + ".%")}, "result", "Created", update_modified=False)
+	frappe.db.set_value(LOG, old, "result", "Updated", update_modified=False)
+	frappe.db.commit()
+
+
+def _import_row(import_name, record, row, ctx, fixes) -> None:
+	"""Import one sheet row and keep its result on its log row, in one commit."""
+	clean = frappe._dict(
+		row_no=record["row_no"],
+		school_code=_text(record["school"].get("school_code")).upper(),
+		school_name=_text(record["school"].get("school_name")),
+	)
+
+	def save():
+		if row:
+			# Locked until the commit, so two jobs of the same import can never both do a school.
+			now = frappe.db.get_value(LOG, row.name, ["status", "result"], as_dict=True, for_update=True)
+			if not now or now.status == "Imported" or now.result:
+				return
+		if clean.get("errors") is None:
+			clean.update(check_record(record, ctx))
 		if clean.errors:
-			results.append(_log_row(record, clean, ctx, "Error", fixes))
-			continue
+			_store_row(import_name, row, _log_row(record, clean, ctx, "Error", fixes), "Skipped")
+			return
+		values = _import_school(import_name, record, clean, ctx, fixes)
+		_store_row(import_name, row, values, "Updated" if clean.existing else "Created")
 
-		frappe.db.savepoint("ito_bulk_import_row")
-		try:
-			snap = _snapshot(clean, ctx)
-			customer = import_record(clean, ctx)
-			billed, bill_notes = _bill_school(clean, customer, ctx, import_name)
-			undo = _undo_record(snap, customer, ctx)
-			if billed:
-				undo["billing"] = billed
-			frappe.db.release_savepoint("ito_bulk_import_row")
-			frappe.db.commit()
-			done = _("Updated") if clean.existing else _("Created")
-			summary = f"{done}. {_plan_text(clean)}"
-			summary += "\n" + _("Billing: {0} documents created.").format(len(billed))
-			summary += "".join("\n" + n for n in bill_notes)
-			if clean.get("teacher_notes"):
-				summary += "\n" + "\n".join(f"Teacher skipped: {note}" for note in clean.teacher_notes)
-			if clean.get("part_notes"):
-				summary += "\n" + "\n".join(clean.part_notes)
-			results.append(_log_row(record, clean, ctx, "Imported", fixes, summary, undo, customer, notes=clean.get("part_notes")))
-		except Exception as e:
-			frappe.db.rollback(save_point="ito_bulk_import_row")
-			step = clean.get("step") or _("checking the row")
-			log = frappe.log_error(
-				title=f"ITO Bulk Import {import_name} row {clean.row_no}",
-				message=f"School {clean.school_code}, failed while {step}\n\n{frappe.get_traceback()}",
-				reference_doctype="ITO Bulk Import",
-				reference_name=import_name,
-			)
-			failure = _failure(e, clean, log.name if log else None)
-			row = _log_row(record, clean, ctx, "Failed", fixes, failure=failure)
-			row["message"] = (
-				_("Failed while {0}: {1}").format(failure["step"], failure["text"])
-				+ (f"\n{failure['hint']}" if failure["hint"] else "")
-				+ (f"\n{_('Error Log')}: {failure['log']}" if failure["log"] else "")
-				+ "\n"
-				+ row["message"]
-			)
-			results.append(row)
-		frappe.local.message_log = []
+	def on_error(e):
+		step = clean.get("step") or _("checking the row")
+		log = frappe.log_error(
+			title=f"ITO Bulk Import {import_name} row {clean.row_no}",
+			message=f"School {clean.school_code}, failed while {step}\n\n{frappe.get_traceback()}",
+			reference_doctype="ITO Bulk Import",
+			reference_name=import_name,
+		)
+		failure = _failure(e, clean, log.name if log else None)
+		if clean.get("errors") is None:  # the check itself broke, there is nothing to preview
+			values = {
+				"row_no": clean.row_no,
+				"school_code": clean.school_code,
+				"school_name": clean.school_name,
+				"status": "Failed",
+				"message": "",
+				"details": json.dumps({"failure": failure}, default=str),
+			}
+		else:
+			values = _log_row(record, clean, ctx, "Failed", fixes, failure=failure)
+		values["message"] = (
+			_("Failed while {0}: {1}").format(failure["step"], failure["text"])
+			+ (f"\n{failure['hint']}" if failure["hint"] else "")
+			+ (f"\n{_('Error Log')}: {failure['log']}" if failure["log"] else "")
+			+ "\n"
+			+ values["message"]
+		).strip()
+		_store_row(import_name, row, values, "Failed")
 
-	doc.reload()
-	doc.set("rows", [])
-	for result in _ordered(results):
-		doc.append("rows", result)
-	imported = sum(1 for r in results if r["status"] == "Imported")
-	doc.status = "Completed" if imported == len(results) else ("Partially Completed" if imported else "Failed")
-	doc.summary = _("{0} of {1} schools imported. {2} skipped with errors, {3} failed while saving.").format(
-		imported,
-		len(results),
-		sum(1 for r in results if r["status"] == "Error"),
-		sum(1 for r in results if r["status"] == "Failed"),
+	_save_row(save, on_error)
+
+
+def _import_school(import_name, record, clean, ctx, fixes) -> dict:
+	"""Create or update one school with its billing. Returns the values of its log row."""
+	snap = _snapshot(clean, ctx)
+	customer = import_record(clean, ctx)
+	billed, bill_notes = _bill_school(clean, customer, ctx, import_name)
+	undo = _undo_record(snap, customer, ctx)
+	if billed:
+		undo["billing"] = billed
+	done = _("Updated") if clean.existing else _("Created")
+	summary = f"{done}. {_plan_text(clean)}"
+	summary += "\n" + _("Billing: {0} documents created.").format(len(billed))
+	summary += "".join("\n" + n for n in bill_notes)
+	if clean.get("teacher_notes"):
+		summary += "\n" + "\n".join(f"Teacher skipped: {note}" for note in clean.teacher_notes)
+	if clean.get("part_notes"):
+		summary += "\n" + "\n".join(clean.part_notes)
+	return _log_row(record, clean, ctx, "Imported", fixes, summary, undo, customer, notes=clean.get("part_notes"))
+
+
+def _store_row(import_name, row, values, result) -> None:
+	"""Write one log row only. Saving the import would write all its rows again (41 MB for 3,714 rows)."""
+	values["result"] = result
+	if row:
+		frappe.db.set_value(LOG, row.name, values, update_modified=False)
+	else:
+		_add_child(import_name, "rows", LOG, values)
+
+
+def _add_child(import_name, field, doctype, values) -> None:
+	row = frappe.new_doc(doctype)
+	row.update(values)
+	row.update(
+		{
+			"parent": import_name,
+			"parenttype": "ITO Bulk Import",
+			"parentfield": field,
+			"idx": frappe.db.count(doctype, {"parent": import_name}) + 1,
+		}
 	)
-	_log_run(doc, "Import", doc.summary)
-	doc.flags.from_import_job = True
-	doc.save(ignore_permissions=True)
+	row.db_insert()
+
+
+def _finish_import(doc) -> None:
+	counts = get_counts(doc.name)
+	status = "Completed" if counts.imported == counts.total else ("Partially Completed" if counts.imported else "Failed")
+	summary = _(
+		"{0} of {1} schools imported ({2} created, {3} updated). {4} skipped with errors, {5} failed while saving."
+	).format(counts.imported, counts.total, counts.created, counts.updated, counts.skipped, counts.failed)
+	_finish(doc, "Import", status, summary)
+
+
+def _finish(doc, action, status, summary) -> None:
+	_add_child(
+		doc.name,
+		"runs",
+		"ITO Bulk Import Run",
+		{"run_on": now_datetime(), "action": action, "user": frappe.session.user, "file": doc.import_file, "summary": summary},
+	)
+	doc.db_set({"status": status, "summary": summary})
 	frappe.db.commit()
-	_notify(doc, _("ITO Bulk Import {0}: {1}").format(doc.name, doc.summary))
+	_notify(doc, _("ITO Bulk Import {0}: {1}").format(doc.name, summary))
 	doc.notify_update()
 
 
-def run_revert(import_name: str) -> None:
-	"""Background job: put back what each imported row changed."""
-	doc = frappe.get_doc("ITO Bulk Import", import_name)
-	doc.db_set("status", "In Progress", commit=True)
-	reverted = kept = 0
-	for row in doc.rows:
-		if row.status != "Imported" or not row.undo_data:
-			continue
-		frappe.db.savepoint("ito_bulk_revert_row")
-		try:
-			# Rows imported before the rename were saved with the old doctype name
-			undo = json.loads(row.undo_data.replace('"doctype": "Books Selection"', '"doctype": "Study Material Order"'))
-			_remove_billing(undo)
-			created = {(e["doctype"], e["name"]) for e in undo.get("created", [])}
-			for field, doctype in (("customer", "Customer"), ("exams_summary", "Exams Summary"), ("books_selection", "Study Material Order")):
-				if (doctype, row.get(field)) in created:
-					frappe.db.set_value("ITO Bulk Import Log", row.name, field, None)
-					row.set(field, None)
-			notes = revert_row(undo)
-			frappe.db.release_savepoint("ito_bulk_revert_row")
-			frappe.db.commit()
-			row.status = "Reverted"
-			row.message = "\n".join([_("Reverted.")] + notes)
-			reverted += 1
-			kept += 1 if notes else 0
-		except Exception as e:
-			frappe.db.rollback(save_point="ito_bulk_revert_row")
-			frappe.log_error(frappe.get_traceback(), f"ITO Bulk Import {import_name} revert row {row.row_no}")
-			row.message = _("Revert failed: {0}").format(strip_html(str(e))) + "\n" + (row.message or "")
-		frappe.local.message_log = []
-
-	left = sum(1 for r in doc.rows if r.status == "Imported")
-	doc.status = "Reverted" if not left else "Partially Reverted"
-	doc.summary = _("{0} schools reverted, {1} with parts kept (see each row). {2} could not be reverted.").format(
-		reverted, kept, left
+def _revert_rows(doc, part, after_idx, contacts) -> None:
+	timer = _PartTimer(doc, "run_revert", part)
+	rows = frappe.get_all(
+		LOG,
+		{"parent": doc.name, "status": "Imported", "undo_data": ("is", "set"), "idx": (">", after_idx)},
+		["name", "row_no", "idx"],
+		order_by="idx asc",
+		limit=0,
 	)
-	_log_run(doc, "Revert", doc.summary)
-	doc.flags.from_import_job = True
-	doc.save(ignore_permissions=True)
-	frappe.db.commit()
-	_notify(doc, _("ITO Bulk Import {0}: {1}").format(doc.name, doc.summary))
-	doc.notify_update()
+	for row in rows:
+		# A row that could not be reverted is not tried again by the next part, so it goes on after it.
+		if timer.hand_over(after_idx=after_idx):
+			return
+		_revert_log_row(doc.name, row)
+		contacts.school_done()
+		after_idx = row.idx
+
+	reverted = {"parent": doc.name, "status": "Reverted"}
+	left = frappe.db.count(LOG, {"parent": doc.name, "status": "Imported"})
+	summary = _("{0} schools reverted, {1} with parts kept (see each row). {2} could not be reverted.").format(
+		frappe.db.count(LOG, reverted), frappe.db.count(LOG, {**reverted, "message": ("!=", _("Reverted."))}), left
+	)
+	_finish(doc, "Revert", "Reverted" if not left else "Partially Reverted", summary)
+
+
+def _revert_log_row(import_name, row) -> None:
+	def save():
+		fields = ["status", "undo_data", "customer", "exams_summary", "books_selection"]
+		now = frappe.db.get_value(LOG, row.name, fields, as_dict=True, for_update=True)
+		if not now or now.status != "Imported":
+			return
+		# Rows imported before the rename were saved with the old doctype name
+		undo = json.loads(now.undo_data.replace('"doctype": "Books Selection"', '"doctype": "Study Material Order"'))
+		_remove_billing(undo)
+		created = {(e["doctype"], e["name"]) for e in undo.get("created", [])}
+		for field, doctype in (("customer", "Customer"), ("exams_summary", "Exams Summary"), ("books_selection", "Study Material Order")):
+			if (doctype, now.get(field)) in created:
+				frappe.db.set_value(LOG, row.name, field, None, update_modified=False)
+		notes = revert_row(undo)
+		frappe.db.set_value(
+			LOG,
+			row.name,
+			{"status": "Reverted", "result": None, "message": "\n".join([_("Reverted.")] + notes)},
+			update_modified=False,
+		)
+
+	def on_error(e):
+		frappe.log_error(f"ITO Bulk Import {import_name} revert row {row.row_no}", frappe.get_traceback())
+		message = frappe.db.get_value(LOG, row.name, "message") or ""
+		text = _("Revert failed: {0}").format(strip_html(str(e))) + "\n" + message
+		frappe.db.set_value(LOG, row.name, "message", text, update_modified=False)
+
+	_save_row(save, on_error)
 
 
 def _notify(doc, subject):

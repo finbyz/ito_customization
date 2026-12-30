@@ -806,6 +806,8 @@ def create_or_update_teachers(coordinators, customer_name, skipped=None):
 	for example because another school's teacher has the email, is left out with a note in the list
 	instead of stopping the whole import.
 	"""
+	from ito_customization.ito_customization.bulk_registration_import import is_server_error
+
 	customer = frappe.get_doc("Customer", customer_name)
 
 	subject_by_code = get_subjects_by_code()
@@ -914,7 +916,7 @@ def create_or_update_teachers(coordinators, customer_name, skipped=None):
 					teacher = frappe.get_doc("Teacher", new_docname)
 				frappe.db.release_savepoint("teacher_row")
 			except Exception as e:
-				if skipped is None:
+				if skipped is None or is_server_error(e):
 					raise
 				frappe.db.rollback(save_point="teacher_row")
 				frappe.local.message_log = []

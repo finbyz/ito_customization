@@ -2,13 +2,14 @@
 
 const ITO_IMPORT_COLORS = {
 	Draft: "gray", Validated: "blue", Queued: "orange", "In Progress": "orange",
-	Completed: "green", "Partially Completed": "yellow", Failed: "red",
+	Completed: "green", "Partially Completed": "yellow", Stopped: "orange", Failed: "red",
 	Reverted: "gray", "Partially Reverted": "yellow",
 };
 const ITO_ROW_COLORS = { Valid: "green", Error: "red", Imported: "blue", Failed: "red", Reverted: "gray" };
 const ITO_IMPORT_API = "ito_customization.ito_customization.bulk_registration_import";
 const ITO_FORM_API = "ito_customization.ito_customization.doctype.ito_bulk_import.ito_bulk_import";
 const ITO_PAGE_LENGTH = 50;
+const ITO_POLL_MS = 4000;
 
 frappe.ui.form.on("ITO Bulk Import", {
 	setup(frm) {
@@ -28,13 +29,11 @@ frappe.ui.form.on("ITO Bulk Import", {
 		frm.page.set_indicator(__(frm.doc.status || "Draft"), ITO_IMPORT_COLORS[frm.doc.status] || "gray");
 		ito_import.add_buttons(frm);
 		ito_import.render(frm);
+		ito_import.progress(frm);
 		if (frm.doc.file_notes) {
 			frm.dashboard.set_headline_alert(
 				frappe.utils.escape_html(frm.doc.file_notes).replace(/\n/g, "<br>"), "yellow"
 			);
-		}
-		if (["Queued", "In Progress"].includes(frm.doc.status)) {
-			frm.dashboard.set_headline(__("Running. This page updates when it finishes."));
 		}
 	},
 });
@@ -54,6 +53,64 @@ const ito_import = {
 			freeze: true,
 			freeze_message: message || __("Checking the file..."),
 		}).then(() => frm.reload_doc());
+	},
+
+	// ------------------------------------------------------------------ progress
+
+	// Asked from the server every few seconds while the job runs, so it is also right after a reload.
+	progress(frm) {
+		clearTimeout(frm.ito_timer);
+		const box = frm.get_field("progress_html").$wrapper;
+		if (frm.is_new() || ["Draft", "Validated"].includes(frm.doc.status)) {
+			box.empty();
+			return;
+		}
+		const name = frm.doc.name;
+		const shown = () => cur_frm === frm && frm.doc.name === name && frappe.get_route()[0] === "Form";
+		const again = () => {
+			clearTimeout(frm.ito_timer);
+			frm.ito_timer = setTimeout(() => shown() && ito_import.progress(frm), ITO_POLL_MS);
+		};
+		frappe.call({ method: `${ITO_FORM_API}.get_progress`, args: { name }, type: "GET" }).then((r) => {
+			const p = r.message;
+			if (!p || !shown()) return;
+			box.html(ito_import.progress_html(p));
+			const was_running = ["Queued", "In Progress"].includes(frm.doc.status);
+			if (p.stopped) {
+				frappe.call({
+					method: `${ITO_FORM_API}.run_action`,
+					args: { name, action: "mark_dead_job", args: {} },
+				}).then(() => shown() && frm.reload_doc());
+			} else if (p.running) {
+				frm.page.set_indicator(__(p.status), ITO_IMPORT_COLORS[p.status]);
+				again();
+			} else if (was_running) {
+				frm.reload_doc();
+			}
+		}, () => ["Queued", "In Progress"].includes(frm.doc.status) && again());
+	},
+
+	progress_html(p) {
+		const revert = p.method === "run_revert";
+		const color = p.running ? "var(--blue-500, #2490ef)" : p.left ? "var(--orange-500, #f59e0b)" : "var(--green-500, #16a34a)";
+		const title = p.status === "Queued" ? __("Waiting in the background queue")
+			: p.running ? (revert ? __("Reverting") : __("Importing"))
+			: p.left ? __("Not finished") : __("Finished");
+		const chips = revert
+			? [[__("Reverted"), p.reverted, "gray"], [__("Left"), p.left, "orange"]]
+			: [[__("Created"), p.created, "green"], [__("Updated"), p.updated, "blue"],
+				[__("Skipped (needs fixing)"), p.skipped, "yellow"], [__("Failed"), p.failed, "red"], [__("Left"), p.left, "orange"]];
+		return `
+			<div class="ito-progress" style="margin-bottom:12px">
+				<div style="display:flex;justify-content:space-between;margin-bottom:4px">
+					<b>${title}</b><span>${__("{0} of {1} schools", [p.done, p.total])} &middot; <b>${p.percent}%</b></span>
+				</div>
+				<div class="progress" style="height:10px;margin-bottom:8px">
+					<div class="progress-bar" role="progressbar" aria-valuenow="${p.percent}" aria-valuemin="0" aria-valuemax="100"
+						style="width:${p.percent}%;background-color:${color}"></div>
+				</div>
+				<div>${chips.map(([label, n, c]) => `<span class="indicator-pill ${c}" style="margin:0 6px 4px 0">${label}: ${n}</span>`).join("")}</div>
+			</div>`;
 	},
 
 	download(method, args) {
@@ -85,16 +142,11 @@ const ito_import = {
 				args: { name: frm.doc.name, action: "can_retry_job", args: {} },
 			}).then(r => {
 				if (!r.message || (frm.custom_buttons || {})[__("Retry Job")]) return;
-				if (["Queued", "In Progress"].includes(frm.doc.status)) {
-					// The job died but the import still says it is running: correct the status first.
-					return frappe.call({
-						method: `${ITO_FORM_API}.run_action`,
-						args: { name: frm.doc.name, action: "mark_dead_job", args: {} },
-					}).then(() => frm.reload_doc());
-				}
+				// The job died but the import still says it is running: progress() corrects the status first.
+				if (["Queued", "In Progress"].includes(frm.doc.status)) return;
 				frm.add_custom_button(__("Retry Job"), () =>
 					frappe.confirm(
-						__("The background job of this import failed. Run it again? Schools already imported are skipped."),
+						__("The background job stopped before it finished. Continue with the schools that are left? Schools already done are not done again."),
 						() => ito_import.call(frm, "retry_job", {}, __("Starting..."))
 					));
 			});
@@ -141,7 +193,7 @@ const ito_import = {
 			wrapper.html(`<div class="text-muted">${__("Attach the sheet and click Validate to see the schools here.")}</div>`);
 			return;
 		}
-		const names = ["All", "Ready", "Warnings", "Errors", "New", "Updates", "Imported", "Reverted"];
+		const names = ["All", "Ready", "Warnings", "Errors", "Failed", "New", "Updates", "Imported", "Reverted"];
 		const bar = names.map((name) => {
 			const n = counts[name] || 0;
 			if (!n && !["All", "Ready", "Errors"].includes(name)) return "";
