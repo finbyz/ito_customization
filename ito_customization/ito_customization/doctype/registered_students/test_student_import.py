@@ -2,6 +2,7 @@ from unittest.mock import MagicMock, patch
 
 from frappe.tests import UnitTestCase
 from ito_customization.ito_customization.doctype.registered_students import student_import
+from ito_customization.ito_customization.doctype.registered_students.student_subject_grid import place_rows
 
 
 class UnitTestStudentImport(UnitTestCase):
@@ -67,6 +68,60 @@ class UnitTestStudentExtractionLogic(UnitTestCase):
 		]}
 		self.assertEqual(student_import.provisional_subjects(current, lookup), ["ISO"])
 		self.assertEqual(student_import.provisional_subjects(legacy, lookup), ["IMO"])
+
+	def test_a_code_of_two_subjects_goes_to_the_one_in_the_exam_schedule(self):
+		new, old = {"name": "International Drawing Olympiad", "abbr": "IDO"}, {"name": "Drawing Olympiad (IDO)", "abbr": "Ido"}
+		for scheduled, expected in (({new["name"]}, new), (set(), None), ({new["name"], old["name"]}, None)):
+			with patch.object(student_import, "scheduled_subjects", return_value=scheduled):
+				lookup = student_import.subject_index([*SUBJECTS, old, new])
+			self.assertEqual(student_import.resolve_subject("IDO", lookup), expected)
+			self.assertEqual(student_import.resolve_subject(old["name"], lookup), old)
+			self.assertEqual(student_import.resolve_subject("ISO", lookup), SUBJECTS[0])
+
+	def test_a_subject_that_is_not_matched_is_reported(self):
+		data = {
+			"subject_columns": ["ISO", "XYZ", "QQQ"],
+			"students": [{"student_name": "A", "marked_subjects": ["ISO", "XYZ"]}, {"student_name": "B", "marked_subjects": ["XYZ"]}],
+		}
+		warnings = student_import.subject_warnings(data, SUBJECTS, 3)
+		self.assertEqual(len(warnings), 2)
+		self.assertIn("XYZ", warnings[0])
+		self.assertIn("2 student", warnings[0])
+		self.assertIn("QQQ", warnings[1])
+		student_import.verify_subject_grid(data, b"", SUBJECTS)
+		self.assertEqual([row["subjects"] for row in data["students"]], [["ISO"], []])
+		for row in data["students"]:
+			self.assertTrue([issue for issue in row["uncertain_fields"] if "XYZ" in issue])
+		self.assertEqual(student_import.subject_warnings({"subject_columns": ["ISO"], "students": [{"marked_subjects": ["ISO"]}]}, SUBJECTS, 1), [])
+
+	def test_the_ai_gets_only_subjects_with_a_code_of_their_own(self):
+		old = {"name": "Science Olympiad (ISO)", "abbr": "ISO"}
+		with patch.object(student_import, "scheduled_subjects", return_value={SUBJECTS[0]["name"]}):
+			given = student_import.prompt_subjects([old, *SUBJECTS, {"name": "Principal", "abbr": ""}])
+		self.assertEqual(given, SUBJECTS)
+
+	def test_only_a_subject_seen_by_both_readings_is_kept(self):
+		for measured, read, expected in (
+			(["GKIO"], ["IMO", "GKIO"], (["GKIO"], ["IMO"])), (["ISO", "IMO"], ["ISO"], (["ISO"], ["IMO"])),
+			(["ISO", "IMO"], ["IMO", "ISO"], (["ISO", "IMO"], [])), (["EIO"], ["IMO"], (["EIO"], ["EIO", "IMO"])),
+			([], ["IMO"], (["IMO"], ["IMO"])), ([], [], ([], [])),
+		):
+			with self.subTest(measured=measured, read=read):
+				self.assertEqual(student_import.agreed_subjects(measured, read), expected)
+
+	def test_a_missed_tick_is_found_by_the_gap_between_the_rows(self):
+		rows = [[{"ry": height}] for height in (100, 130, 190, 221)]
+		self.assertEqual([bool(row) for row in place_rows(rows, 30, 5)], [True, True, False, True, True])
+		self.assertIsNone(place_rows(rows, 30, 6))  # one more is missing somewhere
+		self.assertIsNone(place_rows(rows, 30, 3))
+		self.assertIsNone(place_rows([[{"ry": height}] for height in (100, 145)], 30, 3))
+
+	def test_the_printed_code_of_abacus_is_found_on_every_site(self):
+		abacus = {"name": "Abacus Olympiad", "abbr": "Abacus"}
+		for others in ([abacus, {"name": "Astronomy Olympiad", "abbr": "AO"}], [{**abacus, "abbr": "AO"}]):
+			lookup = student_import.subject_index(others)
+			for code in ("AO", "ABACUS"):
+				self.assertEqual(student_import.resolve_printed_subject(code, lookup)["name"], "Abacus Olympiad")
 
 	def test_review_rows_flags_numeric_names_duplicates_and_reused_serials(self):
 		rows = [

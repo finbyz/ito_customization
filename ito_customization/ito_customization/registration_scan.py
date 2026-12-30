@@ -26,7 +26,7 @@ from ito_customization.ito_customization.doctype.registered_students.student_imp
 	ensure_db_connection,
 	get_subject_master,
 	resolve_class,
-	resolve_subject,
+	resolve_printed_subject,
 	rotate_image,
 	subject_index,
 	summarise_usage,
@@ -61,7 +61,6 @@ PAGE_FIELDS = {"reg_details": SCHOOL_FIELDS, "reg_payment": PAYMENT_FIELDS}  # w
 PAYMENT_MODES = {"DD": "Demand Draft (DD)", "NEFT": "NEFT/RTGS", "CASH": "Cash Deposit", "QR": "QR Code / UPI"}
 BANKS = {"SBI": "SBI", "HDFC": "HDFC", "CANARA": "Canara Bank"}
 OTHER_PRINTS = {"AO": [str(number) for number in range(1, 13)]}  # tables that only another print of the form has
-ERP_CODES = {"AO": "ABACUS"}
 ROLES = {"PRINCIPAL": "Principal", "OVERALL": "Overall Coordinator"}
 DETAILS = {  # field of the AI reading: field of the scan
 	"school_name": "form_school_name", "address": "form_address", "city": "form_city", "taluka": "form_taluka",
@@ -446,6 +445,9 @@ def save_scan(scan: str, file_name: str, units: list[dict], warnings: list[str],
 		frappe.throw(_("This file has only a book order form. Scan it on a Study Material Order."))
 	if not any(unit["page_type"] or str(unit["reading"].get("page_type")).lower() != "other" for unit in units):
 		frappe.throw(_("No School Registration Form was found in this file.") + "".join(f" {text}" for text in warnings))
+	file = frappe.db.get_value("File", file_name, ["file_name", "file_url"], as_dict=True)
+	if is_second_level(units, file.file_name):
+		frappe.throw(_("This is a 2nd Level registration form. Only the first School Registration Form can be scanned here, nothing was saved. Enter the Round 2 registrations of the school by hand."))
 	merged = merge_units(units)
 	notes = [*warnings, *merged["notes"]]
 	subjects = subject_index(get_subject_master())
@@ -458,7 +460,6 @@ def save_scan(scan: str, file_name: str, units: list[dict], warnings: list[str],
 		if field in UNSURE and merged["details"].get(field):
 			notes.append(_("{0} was hard to read").format(_(doc.meta.get_label(UNSURE[field]))))
 	doc.customer = doc.customer or find_school(doc.form_school_code)
-	file = frappe.db.get_value("File", file_name, ["file_name", "file_url"], as_dict=True)
 	if not doc.customer and not doc.form_school_code and (code := code_in_name(file.file_name)):
 		doc.customer = find_school(code)
 		notes.append(
@@ -477,6 +478,15 @@ def save_scan(scan: str, file_name: str, units: list[dict], warnings: list[str],
 	doc.status = "To Review"
 	doc.save(ignore_permissions=True)  # the permission of the user was checked when the scan was started
 	return {"students": doc.total_students, "notes": len([line for text in (doc.review_notes, doc.erp_notes) for line in (text or "").splitlines()])}
+
+
+def is_second_level(units: list[dict], file_name) -> bool:
+	"""The 2nd Level form looks alike, but its tables mean something else. A page of the known print of
+	the first form decides, whatever the file is called."""
+	if any(unit["page_type"] in PAGE_CONTENT for unit in units):
+		return False
+	named = re.search(r"\b(2nd|second)[\s_-]*level\b|\blevel[\s_-]*(2|ii)\b", str(file_name or "").replace("_", " "), flags=re.I)
+	return bool(named) or any(str((unit["reading"] or {}).get("page_type")).lower() == "second_level" for unit in units)
 
 
 def code_in_name(file_name) -> str | None:
@@ -547,7 +557,7 @@ def role_subject(role, subjects: dict) -> str | None:
 	role = str(role or "").strip().upper()
 	if role in ROLES:
 		return ROLES[role]
-	subject = resolve_subject(ERP_CODES.get(role, role), subjects) if role in form_reader.PRINTED_DATES or role in OTHER_PRINTS else None
+	subject = resolve_printed_subject(role, subjects) if role in form_reader.PRINTED_DATES or role in OTHER_PRINTS else None
 	return subject["name"] if subject else None
 
 
@@ -558,7 +568,7 @@ def fill_exams(doc, exams: dict, subjects: dict, notes: list[str]) -> None:
 	for code in (*form_reader.PRINTED_DATES, *OTHER_PRINTS):
 		if code not in exams:
 			continue
-		exam, subject = exams[code], resolve_subject(ERP_CODES.get(code, code), subjects)
+		exam, subject = exams[code], resolve_printed_subject(code, subjects)
 		if not subject:
 			notes.append(_("{0}: {1} students were left out, the subject is not in ERP").format(code, sum(row["students"] or 0 for row in exam["rows"].values())))
 			continue

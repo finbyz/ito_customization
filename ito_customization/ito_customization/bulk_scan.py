@@ -628,6 +628,9 @@ def file_registration(doc, rows: list, school: str | None = None, doubts: list[s
 	if not any(unit["reading"] and str(unit["reading"].get("page_type")).lower() != "other" for unit in units):
 		set_rows(pages, status="Skipped", reading=None, message=_("Cover or no registration form"))
 		return
+	if registration_scan.is_second_level(units, None):
+		set_rows(pages, status="Skipped", reading=None, message=_("2nd Level registration form, it cannot be scanned. Enter it by hand"))
+		return
 	kinds = [registration_kind(row) for row in pages]
 	if not any(kinds) and any(book_order_scan.is_book_page(row.page_type) for row in pages):
 		return file_order(doc, rows, school, doubts)  # a school that only ordered books

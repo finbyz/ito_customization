@@ -26,7 +26,7 @@ from ito_customization.ito_customization.doctype.registered_students.student_imp
 	is_provider_budget_error,
 	provider_message,
 	resolve_class,
-	resolve_subject,
+	resolve_printed_subject,
 	rotate_image,
 	subject_index,
 	summarise_usage,
@@ -225,7 +225,7 @@ def build_sheet(omr_doc, reading: dict, circles: dict | None):
 	student_class = resolve_class(values["class"], classes)
 	if values["class"] and not student_class:
 		note(_("Class {0} is not in the Class master").format(values["class"]))
-	subject = resolve_subject(values["subject"], subjects)
+	subject = resolve_printed_subject(values["subject"], subjects)
 	if not subject:
 		note(_("Subject is missing or was not recognised"))
 	sheet = frappe.new_doc("OMR Sheet")

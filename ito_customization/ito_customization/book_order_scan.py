@@ -25,7 +25,7 @@ from ito_customization.ito_customization.doctype.registered_students.student_imp
 	get_class_master,
 	get_subject_master,
 	resolve_class,
-	resolve_subject,
+	resolve_printed_subject,
 	rotate_image,
 	subject_index,
 	summarise_usage,
@@ -608,7 +608,7 @@ def fill_books(doc, books: dict, notes: list[str]) -> None:
 	subjects, classes = subject_index(get_subject_master()), get_class_master()
 	rows, printed = {}, form_order()
 	for (code, book, class_name), copies in sorted(books.items(), key=lambda item: printed[item[0][0], item[0][2]]):
-		subject, order_class = resolve_subject(code, subjects), resolve_class(class_name, classes)
+		subject, order_class = resolve_printed_subject(code, subjects), resolve_class(class_name, classes)
 		if not subject or not order_class:
 			notes.append(_("{0}: {1} copies were left out, the subject or class is not in the master").format(box_label((code, book, class_name)), copies))
 			continue

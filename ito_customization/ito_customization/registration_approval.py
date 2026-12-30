@@ -24,6 +24,7 @@ from ito_customization.ito_customization.bulk_registration_import import (
 	_own_row,
 )
 from ito_customization.ito_customization.doc_events.customer import STATE_NAME_TO_CODE
+from ito_customization.ito_customization.doctype.registered_students.student_import import PRINTED_CODES
 from ito_customization.ito_customization.manual_registration_invoice import (
 	PAYMENT_MODES,
 	_find_manual_invoice,
@@ -338,6 +339,8 @@ def check_before_approval(doc, create_school: int) -> None:
 	for row in doc.subjects:
 		if row.students and (not row.slot or row.subject not in dates):
 			frappe.throw(_("{0}: choose a slot, and make sure that the subject is in exam schedule {1}.").format(row.subject, doc.exam_schedule))
+	if cint(doc.written_registrations) > 0 and not any(cint(row.students) for row in doc.classes):
+		frappe.throw(_("The form shows {0} registrations, but no students were read. Fill in Students per Class, or scan the form again. If the form really has no students, set Total Registrations Written to 0.").format(doc.written_registrations))
 	lines = [(row.subject, row.get("class")) for row in doc.classes]
 	double = next((line for line in lines if lines.count(line) > 1), None)
 	if double:
@@ -389,10 +392,11 @@ def set_gstin(school, gstin: str) -> None:
 def set_registration(doc, school) -> None:
 	school.custom_registration_date = school.custom_registration_date or nowdate()
 	school.custom_current_academic_year = doc.academic_year or school.custom_current_academic_year
-	fields = {frappe.db.get_value("School Subject", {"abbr": code, "little_champ": 0}): field for code, field in SLOT_FIELDS.items()}
 	for row in doc.subjects:
-		if row.students and row.subject in fields:
-			school.set(fields[row.subject], row.slot)
+		code = (frappe.db.get_value("School Subject", row.subject, "abbr") or "").upper()
+		code = "ABACUS" if row.subject == PRINTED_CODES["ABACUS"] else code
+		if row.students and code in SLOT_FIELDS:
+			school.set(SLOT_FIELDS[code], row.slot)
 
 
 def save_address(doc, school, new: bool, notes: list[str]) -> None:

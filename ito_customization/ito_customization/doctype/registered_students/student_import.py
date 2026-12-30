@@ -149,6 +149,7 @@ def run_extraction(path, extension, school, academic_year, llm=None, on_page=Non
 			frappe.throw(_("LLM {0} must exist, be enabled and support vision to read student lists.").format(llm))
 		service.agent_doc.llm = llm
 
+	valid_subjects = json.dumps(prompt_subjects(subjects))
 	usage = UsageMetadataCallbackHandler()
 	student_rows, warnings, page_info = [], [], []
 	previous_class = ""
@@ -165,7 +166,7 @@ def run_extraction(path, extension, school, academic_year, llm=None, on_page=Non
 				academic_year=academic_year,
 				valid_classes=json.dumps(classes),
 				previous_class=previous_class,
-				valid_subjects=json.dumps(subjects),
+				valid_subjects=valid_subjects,
 			)
 			# Scans are often sideways or upside down, and a model reading a rotated page invents names.
 			angle = detect_rotation(service, usage, image)
@@ -173,6 +174,7 @@ def run_extraction(path, extension, school, academic_year, llm=None, on_page=Non
 				image, grid_image = rotate_image(image, angle, "JPEG"), rotate_image(grid_image, angle, "PNG")
 			data = invoke_page(service, usage, page_no, warnings, **page_images(image), **variables)
 			verify_subject_grid(data, grid_image, subjects)
+		warnings += subject_warnings(data, subjects, page_no)
 		for row in data["students"]:
 			row["page"] = page_no
 		student_rows.extend(data["students"])
@@ -522,17 +524,67 @@ def resolve_class(value, classes: list[str]) -> str | None:
 
 
 def subject_index(subjects: list[dict]) -> dict:
-	lookup = {}
+	"""{name or code: subject}. None when two subjects share a code and the exam schedule does not decide."""
+	found = {}
 	for subject in subjects:
 		for value in (subject["name"], subject["abbr"], _name_without_code(subject["name"])):
 			key = _subject_key(value)
-			if not key:
-				continue
-			if key in lookup and lookup[key] != subject:
-				lookup[key] = None
-			else:
-				lookup[key] = subject
-	return lookup
+			if key and subject not in found.setdefault(key, []):
+				found[key].append(subject)
+	if any(len(matches) > 1 for matches in found.values()):
+		# An older master can have the same code: "Drawing Olympiad (IDO)" next to "International Drawing Olympiad".
+		scheduled = scheduled_subjects()
+		found = {
+			key: [subject for subject in matches if subject["name"] in scheduled] if len(matches) > 1 else matches
+			for key, matches in found.items()
+		}
+	return {key: matches[0] if len(matches) == 1 else None for key, matches in found.items()}
+
+
+def prompt_subjects(subjects: list[dict]) -> list[dict]:
+	"""The subjects the AI may choose from. Masters without a code (Principal, Test) and an older master
+	with the code of another one only confuse it."""
+	lookup = subject_index(subjects)
+	return [subject for subject in subjects if subject["abbr"] and resolve_subject(subject["abbr"], lookup) == subject]
+
+
+def unmatched_subjects(values, lookup: dict) -> list[str]:
+	return list(dict.fromkeys(str(value).strip() for value in values or [] if str(value or "").strip() and not resolve_subject(value, lookup)))
+
+
+def subject_warnings(data: dict, subjects: list[dict], page_no: int) -> list[str]:
+	"""A subject of the sheet that ERP does not know, or knows twice, is never dropped in silence."""
+	lookup = subject_index(subjects)
+	ticks = Counter(
+		value for row in data["students"] if isinstance(row, dict) for value in unmatched_subjects(marked_codes(row), lookup)
+	)
+	names = dict.fromkeys([*unmatched_subjects(data.get("subject_columns"), lookup), *ticks])
+	return [
+		_("Page {0}: subject {1} could not be matched to one School Subject, its tick was left out for {2} student(s). Check that exactly one School Subject has this code.").format(page_no, name, ticks[name])
+		if ticks[name] else _("Page {0}: the sheet has a column {1} that is not a School Subject. Compare it with the file.").format(page_no, name)
+		for name in names
+	]
+
+
+# Printed codes that are found by name: the code of these masters differs between sites, and AO is also an old Astronomy.
+PRINTED_CODES = {"AO": "Abacus Olympiad", "ABACUS": "Abacus Olympiad", "ASTRONOMY": "Astronomy Space Olympiad"}
+
+
+def resolve_printed_subject(code, lookup: dict) -> dict | None:
+	"""The subject of a code read from a printed form of ITO."""
+	return resolve_subject(PRINTED_CODES.get(str(code or "").strip().upper(), code), lookup)
+
+
+def scheduled_subjects() -> set[str]:
+	"""The subjects of the newest exam schedule, and of the newest one for Little Champ."""
+	schedules = [
+		frappe.db.get_value("Yearly Exam Date", {"docstatus": 1, "is_little_champ": little_champ}, "name", order_by="creation desc")
+		for little_champ in (0, 1)
+	]
+	return {
+		row.subject for name in filter(None, schedules)
+		for row in frappe.get_doc("Yearly Exam Date", name).target_dates if row.subject
+	}
 
 
 def resolve_subject(value, lookup: dict) -> dict | None:
@@ -556,6 +608,8 @@ def resolve_typed_subjects(data, subjects) -> None:
 	lookup = subject_index(subjects)
 	for row in data["students"]:
 		row["subjects"] = provisional_subjects(row, lookup)
+		for value in unmatched_subjects(marked_codes(row), lookup):
+			row.setdefault("uncertain_fields", []).append(_("Subject {0} could not be matched, its tick was left out").format(value))
 		row["subject_review_required"] = 0
 		for value in row.get("unclear_subjects") or []:
 			row.setdefault("uncertain_fields", []).append(_("Unclear subject cell: {0}").format(value))
@@ -573,7 +627,7 @@ def verify_subject_grid(data, grid_image, subjects) -> None:
 	for value in data.get("subject_columns") or []:
 		# Count the columns as printed, including ones missing from the subject master.
 		matched = resolve_subject(value, lookup)
-		code = matched["abbr"] if matched and matched["abbr"] else str(value or "").strip().upper()
+		code = ((matched and matched["abbr"]) or str(value or "").strip()).upper()
 		if code and code not in declared:
 			declared.append(code)
 	# The grid reader only fits the printed 10-column ITO template. Typed sheets with 13 or 26
@@ -590,6 +644,8 @@ def verify_subject_grid(data, grid_image, subjects) -> None:
 		except Exception:
 			frappe.log_error(frappe.get_traceback(), "Registered Students Subject Verification")
 	grid_rows = result.rows if result and result.rows else None
+	if grid_rows and result.placed and not readings_agree(grid_rows, students, lookup):
+		grid_rows = None  # the empty line was put in the wrong place
 
 	for index, row in enumerate(students):
 		if not isinstance(row, dict):
@@ -598,20 +654,21 @@ def verify_subject_grid(data, grid_image, subjects) -> None:
 		if not isinstance(issues, list):
 			issues = [str(issues)]
 		model_subjects = provisional_subjects(row, lookup)
+		issues += [_("Subject {0} could not be matched, its tick was left out").format(value) for value in unmatched_subjects(marked_codes(row), lookup)]
 		row["subject_review_required"] = 0
 		if grid_rows is not None:
 			grid = grid_rows[index]
 			grid_subjects = [resolve_subject(code, lookup)["abbr"] for code in grid.subjects]
-			row["subjects"] = grid_subjects
-			issues = [issue for issue in issues if "subject" not in str(issue).casefold()]
-			if set(grid_subjects) != set(model_subjects):
-				issues.append(_("Subject scan and AI reading differ; check against the image"))
+			row["subjects"], one_sided = agreed_subjects(grid_subjects, model_subjects)
+			issues = [issue for issue in issues if str(issue).casefold() != "subjects"]
+			if one_sided:
+				issues.append(_("Subject scan and AI reading differ on {0}; check against the image").format(", ".join(one_sided)))
 			if grid.needs_review:
 				issues.append(_("Cancelled or borderline tick; check subjects against the image"))
 		else:
 			row["subjects"] = model_subjects
 			if template:
-				if result and not result.rows:
+				if result and grid_rows is None:
 					issues.append(_("Sheet has {0} ticked rows but {1} students were read; a student row may be missing").format(
 						result.tick_rows, len(students)))
 				else:
@@ -621,15 +678,32 @@ def verify_subject_grid(data, grid_image, subjects) -> None:
 		row["uncertain_fields"] = issues
 
 
-def provisional_subjects(row: dict, lookup: dict) -> list[str]:
-	selected = []
-	codes = list(row.get("marked_subjects") or [])
+def agreed_subjects(measured: list[str], read: list[str]) -> tuple[list[str], list[str]]:
+	"""(subjects, those that only one of the two readings has). A subject seen by both is safe. The scan
+	of the grid sees writing that shines through, the AI adds a tick of the next row: what only one of
+	them has is left out with a note. When they share nothing, the measured tick wins."""
+	shared = [code for code in measured if code in read]
+	one_sided = [code for code in dict.fromkeys([*measured, *read]) if code not in shared]
+	return shared or measured or read, one_sided
+
+
+def readings_agree(grid_rows: list, students: list, lookup: dict) -> bool:
+	pairs = [(grid.subjects, provisional_subjects(row, lookup)) for grid, row in zip(grid_rows, students, strict=True)]
+	pairs = [(measured, read) for measured, read in pairs if measured and read]
+	return bool(pairs) and sum(bool(set(measured) & set(read)) for measured, read in pairs) >= 0.8 * len(pairs)
+
+
+def marked_codes(row: dict) -> list:
 	# Agents saved with the older schema returned one status per cell instead of a list.
-	codes += [
+	return list(row.get("marked_subjects") or []) + [
 		cell.get("abbr") for cell in row.get("subject_cells") or []
 		if isinstance(cell, dict) and cell.get("status") == "marked"
 	]
-	for code in codes:
+
+
+def provisional_subjects(row: dict, lookup: dict) -> list[str]:
+	selected = []
+	for code in marked_codes(row):
 		matched = resolve_subject(code, lookup)
 		if matched and matched["abbr"] not in selected:
 			selected.append(matched["abbr"])

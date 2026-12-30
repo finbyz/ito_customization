@@ -120,6 +120,15 @@ class UnitTestRegistrationReading(UnitTestCase):
 		self.assertEqual(students(merged["exams"]["AO"]["rows"]), {"4": 6})
 		self.assertTrue([note for note in merged["notes"] if "not on the known print" in note])
 
+	def test_a_second_level_form_is_known_by_its_title_or_file_name(self):
+		page = lambda kind, page_type=None: {"page_type": page_type, "reading": {"page_type": kind}}
+		self.assertTrue(scan.is_second_level([page("second_level")], "scan.pdf"))
+		for name in ("XX0001 2ND LEVEL REGISTRATION FORM.pdf", "second_level.pdf", "Level-2.jpg"):
+			self.assertTrue(scan.is_second_level([page("form")], name), name)
+			self.assertFalse(scan.is_second_level([page("form", "reg_details")], name), name)
+		for name in ("form.pdf", "Level 21.pdf", None):
+			self.assertFalse(scan.is_second_level([page("form"), {"page_type": None, "reading": None}], name), name)
+
 	def test_the_school_code_in_a_file_name(self):
 		names = {"MH0001_ITO_OB.pdf": "MH0001", "mh0001.jpg": "MH0001", "IMG20261229.jpg": None, "form.pdf": None, "scan MH0001.pdf": None}
 		self.assertEqual({name: scan.code_in_name(name) for name in names}, names)
@@ -185,6 +194,17 @@ class UnitTestRegistrationApproval(UnitTestCase):
 	def test_states_are_known_by_name(self):
 		self.assertEqual(approval.known_state("  maharashtra "), "Maharashtra")
 		self.assertIsNone(approval.known_state("Atlantis"))
+
+	def test_a_form_with_registrations_but_no_students_is_not_approved(self):
+		doc = self.make(customer="XX0001", exam_schedule="X", written_registrations=41)
+		with (
+			patch.object(approval.frappe, "get_doc"), patch.object(approval, "wrong_program", return_value=None),
+			patch.object(approval, "schedule_dates", return_value={}),
+		):
+			with self.assertRaisesRegex(frappe.ValidationError, "41 registrations"):
+				approval.check_before_approval(doc, 0)
+			doc.written_registrations = 0
+			approval.check_before_approval(doc, 0)
 
 	def test_little_champ_and_wof_schools_are_refused(self):
 		school = {"name": "XX0001", "custom_customer_category": "School Customer"}

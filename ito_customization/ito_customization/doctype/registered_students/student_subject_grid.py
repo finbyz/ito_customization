@@ -37,6 +37,7 @@ class GridResult:
     rows: list
     tick_rows: int
     column_counts: dict
+    placed: bool = False   # a student without a tick was found by the gap between the ticked rows
 
 
 def read_grid_subjects(image: bytes, columns: list[str], student_count: int) -> list[list[str]] | None:
@@ -91,8 +92,11 @@ def read_grid(image: bytes, columns: list[str], student_count: int) -> GridResul
     body = [b for row in rows[:student_count] for b in row]
     if len(rows) == student_count + 1 and body and looks_like_totals(rows[-1], body):
         rows = rows[:-1]  # handwritten TOTAL row below the last student
-    if len(rows) != student_count:
-        return GridResult(rows=[], tick_rows=len(rows), column_counts={})
+    tick_rows = len(rows)
+    if tick_rows != student_count:
+        rows = place_rows(rows, step, student_count)
+        if not rows:
+            return GridResult(rows=[], tick_rows=tick_rows, column_counts={})
 
     median_area = float(np.median([b["area"] for b in body]))
     median_width = float(np.median([b["width"] for b in body]))
@@ -102,9 +106,11 @@ def read_grid(image: bytes, columns: list[str], student_count: int) -> GridResul
         seen = set()
         for blob in sorted(row, key=lambda item: item["cx"]):
             code = columns[blob["column"]]
-            if blob["solid"] or blob["borderline"]:
+            # next to another tick, a mark this big and dense is a tick that was scribbled over
+            cancelled = blob["solid"] or (len(row) > 1 and blob["fill"] > 0.4 and blob["area"] > 1.8 * median_area)
+            if cancelled or blob["borderline"]:
                 out.needs_review = True
-            if blob["solid"]:
+            if cancelled:
                 continue  # scribbled-out cell is not a tick
             if code in seen:
                 continue
@@ -116,7 +122,23 @@ def read_grid(image: bytes, columns: list[str], student_count: int) -> GridResul
         if not out.subjects:
             out.needs_review = True
         result_rows.append(out)
-    return GridResult(rows=result_rows, tick_rows=len(rows), column_counts=counts)
+    return GridResult(rows=result_rows, tick_rows=tick_rows, column_counts=counts, placed=tick_rows != student_count)
+
+
+def place_rows(rows, step, student_count):
+    """Ticked rows with an empty row where a line has no tick. None unless the gaps explain every
+    missing student: a tick can be too faint to be seen, and blank lines leave gaps too."""
+    if not rows or len(rows) > student_count:
+        return None
+    heights = [np.mean([blob["ry"] for blob in row]) for row in rows]
+    placed = [rows[0]]
+    for before, after, row in zip(heights, heights[1:], rows[1:]):
+        lines = (after - before) / step
+        empty = max(0, round(lines) - 1)
+        if empty and abs(lines - round(lines)) > 0.25:
+            return None
+        placed += [[] for _ in range(empty)] + [row]
+    return placed if len(placed) == student_count else None
 
 
 def remove_rules(binary, vertical, scale, reference):
@@ -159,6 +181,7 @@ def find_tick_blobs(ink, vertical, top, reference, scale, keep_print=False):
             "cx": float(cx), "cy": float(cy), "column": column, "area": area, "width": w,
             "solid": fill > 0.5 and area > 140 * scale * scale,
             "borderline": margin < 0.12,
+            "fill": fill,
         })
     return blobs
 
