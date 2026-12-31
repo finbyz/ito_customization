@@ -23,6 +23,8 @@
   "total_amount",
   "cb_totals_2",
   "written_amount",
+  "sales_order",
+  "sales_invoice",
   "books_section",
   "select_books",
   "payment_section",
@@ -176,6 +178,22 @@
    "label": "Amount Written on the Form",
    "options": "INR",
    "no_copy": 1
+  },
+  {
+   "fieldname": "sales_order",
+   "fieldtype": "Link",
+   "label": "Sales Order",
+   "no_copy": 1,
+   "options": "Sales Order",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sales_invoice",
+   "fieldtype": "Link",
+   "label": "Sales Invoice",
+   "no_copy": 1,
+   "options": "Sales Invoice",
+   "read_only": 1
   },
   {
    "fieldname": "books_section",
@@ -450,7 +468,7 @@
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-12-29 16:00:00.000000",
+ "modified": "2026-12-31 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "ITO Customization",
  "name": "Study Material Order",

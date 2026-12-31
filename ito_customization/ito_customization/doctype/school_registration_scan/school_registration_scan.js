@@ -64,10 +64,11 @@ async function approveRegistration(frm) {
 	}
 	const teachers = (doc.teachers || []).filter((row) => row.save_teacher && row.teacher_name).length;
 	lines.push(__("{0} teacher(s) and {1} registrations in {2} subject(s) will be saved.", [teachers, doc.total_students, (doc.subjects || []).filter((row) => row.students).length]));
-	if (doc.create_book_order && doc.book_reading) lines.push(__("A Study Material Order with {0} copies will be created.", [doc.book_copies]));
+	if (doc.create_book_order && doc.book_reading) lines.push(__("A Study Material Order with {0} copies, its draft Sales Order and draft invoice will be created.", [doc.book_copies]));
 	const points = [doc.review_notes, doc.erp_notes].filter(Boolean).join("\n").split("\n").filter(Boolean).length;
 	if (points) lines.push(__("{0} point(s) to check are listed on this page.", [points]));
-	lines.push(__("No invoice is created yet. Continue?"));
+	if (doc.total_students) lines.push(__("A draft registration invoice will be created."));
+	lines.push(__("Nothing is submitted. Continue?"));
 	frappe.confirm(lines.join("<br>"), async () => {
 		const { message } = await frappe.call({
 			method: `${registrationApprovalMethod}.approve`,
@@ -142,7 +143,7 @@ function showRegistrationScanResult(state) {
 		: [
 			__("{0} registrations read.", [state.students || 0]),
 			state.notes ? __("{0} point(s) to check.", [state.notes]) : __("Nothing to check."),
-			__("The school is not changed yet. Check the form, then approve it."),
+			__("Check the form, then approve it. Teachers, registrations, Sales Order and draft invoices are saved with the approval."),
 		];
 	if (state.cost) lines.push(__("Estimated AI cost of this scan: ₹{0}", [state.cost.toFixed(2)]));
 	frappe.msgprint({

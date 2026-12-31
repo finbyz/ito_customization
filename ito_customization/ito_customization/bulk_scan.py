@@ -545,6 +545,8 @@ def registration_kind(row) -> str | None:
 	"""Which page of the registration form this is; of an unknown print, as far as its content tells."""
 	if row.page_type in registration_scan.PAGE_CONTENT:
 		return row.page_type
+	if book_order_scan.is_book_page(row.page_type):
+		return None  # its page with the school details looks like the one of the registration form
 	reading = (unpack(row)["reading"] or {}) if row.reading else {}
 	if str(reading.get("page_type")).lower() == "other":
 		return None

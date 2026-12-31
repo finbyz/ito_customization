@@ -4,10 +4,12 @@
 from unittest.mock import patch
 
 import cv2
+import frappe
 import numpy as np
 from frappe.tests import UnitTestCase
 
 from ito_customization.ito_customization import book_form_reader as reader
+from ito_customization.ito_customization import book_order_billing as billing
 from ito_customization.ito_customization import book_order_scan as scan
 
 WB, SG, PYP = "practice_workbook_110", "student_guide_220", "prev_year_paper_160"
@@ -181,3 +183,45 @@ class UnitTestBookOrderCheck(UnitTestCase):
 	def test_amounts_as_written(self):
 		for text, number in (("₹ 1,23,450/-", 123450), ("4730.00", 4730), ("", None), ("nil", None), ("Rs. 500", 500)):
 			self.assertEqual(scan.as_number(text), number, text)
+
+
+class UnitTestBookOrderBilling(UnitTestCase):
+	def order(self, **details):
+		books = [{"subject": "S", "class_grade": "3", WB: 4, SG: 2}, {"subject": "S", "class_grade": "4", WB: 5}]
+		return frappe.get_doc({"doctype": "Study Material Order", "customer": "XX0001", "round": "Round 1", "select_books": books, **details})
+
+	def test_books_become_lines_and_a_book_without_price_is_named(self):
+		rows = [
+			frappe._dict({"parent": "S", "parentfield": WB, "class": "3", "item": "B1", "item_price": 110}),
+			frappe._dict({"parent": "S", "parentfield": WB, "class": "4", "item": "B1", "item_price": 110}),
+			frappe._dict({"parent": "S", "parentfield": SG, "class": "3", "item": "B2", "item_price": 0}),
+		]
+		with patch.object(billing.frappe, "get_all", return_value=rows):
+			items, notes = billing.order_items(self.order())
+		self.assertEqual(items, [{"item_code": "B1", "rate": 110, "qty": 9}])
+		self.assertEqual(len(notes), 1)
+		self.assertIn("S Student Guide, class 3", notes[0])
+
+	def test_no_second_order_and_no_change_of_a_submitted_one(self):
+		lines = ([{"item_code": "B1", "rate": 110, "qty": 9}], [])
+		with (
+			patch.object(billing, "order_items", return_value=lines), patch.object(billing, "book_company", return_value="C"),
+			patch.object(billing, "save_sales_order") as save, patch.object(billing.frappe.db, "get_value") as value,
+		):
+			value.return_value = "SO-1"
+			order = self.order()
+			self.assertIn("SO-1", billing._draft_billing(order)[0])
+			value.return_value = 1
+			self.assertIn("already submitted", billing._draft_billing(self.order(sales_order="SO-2"))[0])
+			save.assert_not_called()
+			self.assertFalse(order.sales_order)
+
+	def test_a_billing_problem_keeps_the_books(self):
+		order = self.order(sales_order="SO-3")
+		with (
+			patch.object(billing, "_draft_billing", side_effect=frappe.ValidationError("no warehouse")), patch.object(billing.frappe, "log_error"),
+			patch.object(billing.frappe.db, "savepoint"), patch.object(billing.frappe.db, "rollback") as rollback,
+		):
+			self.assertIn("no warehouse", billing.draft_billing(order)[0])
+		rollback.assert_called_once_with(save_point="draft_billing")
+		self.assertEqual((order.sales_order, len(order.select_books)), ("SO-3", 2))

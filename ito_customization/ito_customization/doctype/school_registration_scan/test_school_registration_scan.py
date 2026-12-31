@@ -206,6 +206,41 @@ class UnitTestRegistrationApproval(UnitTestCase):
 			doc.written_registrations = 0
 			approval.check_before_approval(doc, 0)
 
+	def problem(self, code, name="SUNRISE SCHOOL", state="Rajasthan", taken=False):
+		schools = [frappe._dict(name="RJ0101", customer_name="Sunrise School"), frappe._dict(name="RJ0150", customer_name="Hill Top")]
+		found = lambda _doctype, _filters, fields=None, pluck=None, limit=None: [row.name for row in schools] if pluck else schools
+		with patch.object(approval.frappe, "get_all", side_effect=found), patch.object(approval.frappe.db, "exists", return_value=taken):
+			return approval.new_school_problem(self.make(form_school_name=name, form_state=state), code)
+
+	def test_a_school_is_created_on_the_scan_only_when_it_is_surely_new(self):
+		for code, details in (("RJ0151", {"name": "LAKE VIEW"}), (None, {"name": "LAKE VIEW"}), ("RJ0240", {})):  # the last: a branch
+			with self.subTest(code=code):
+				self.assertIsNone(self.problem(code, **details))
+		for code, details, why in (
+			("RJ0102", {}, "RJ0101"), (None, {}, "RJ0101"),        # one digit off, or no code: likely the same school
+			("RJ0999", {"name": "LAKE VIEW"}, "far above"), ("MH0151", {"name": "LAKE VIEW"}, "does not fit"),
+			("RJ0151", {"name": "LAKE VIEW", "state": "Atlantis"}, "State"), ("RJ0151", {"name": ""}, "School Name"),
+			("RJ0151", {"name": "LAKE VIEW", "taken": True}, "more than one"),
+		):
+			with self.subTest(code=code, why=why):
+				self.assertIn(why, self.problem(code, **details))
+
+	def test_a_problem_with_the_invoice_does_not_stop_the_approval(self):
+		doc = self.make(customer="XX0001", written_registrations=7, classes=[{"subject": "X", "class": "1", "students": 5}])
+		with (
+			patch.object(approval.frappe.db, "savepoint"), patch.object(approval.frappe.db, "rollback") as rollback,
+			patch.object(approval, "fee_settings", return_value=("C", "I", 1)), patch.object(approval, "billing_access"),
+			patch.object(approval, "make_invoice", return_value="SINV-1") as make,
+		):
+			notes = approval.draft_invoice(doc)
+			self.assertIn("SINV-1", notes[0])
+			self.assertIn("7 registrations, 5", notes[1])
+			make.side_effect = frappe.ValidationError("no fee")
+			self.assertIn("no fee", approval.draft_invoice(doc)[0])
+			rollback.assert_called_once()
+			doc.classes[0].students = 0
+			self.assertEqual(approval.draft_invoice(doc), [])
+
 	def test_little_champ_and_wof_schools_are_refused(self):
 		school = {"name": "XX0001", "custom_customer_category": "School Customer"}
 		self.assertIsNone(approval.wrong_program(frappe._dict(school)))

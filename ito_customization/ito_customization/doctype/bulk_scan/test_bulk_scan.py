@@ -31,7 +31,7 @@ def grouped(*scans):
 
 def registrations(*scans):
 	"""([[page numbers of a form]], doubts) of a pile of registration forms."""
-	names = {"det": "reg_details", "e1": "reg_exams_1", "e2": "reg_exams_2", "pay": "reg_payment", "b1": "school_books_1", "b2": "school_books_2"}
+	names = {"det": "reg_details", "e1": "reg_exams_1", "e2": "reg_exams_2", "pay": "reg_payment", "b1": "school_books_1", "b2": "school_books_2", "bd": "school_details"}
 	rows = [
 		frappe._dict(page_no=page_no, status="Not Read" if kind == "fail" else "Read", page_type=names.get(kind, "unknown"), reading=None)
 		for page_no, scan in enumerate(scans, 1) for kind in scan.split("+")
@@ -63,6 +63,11 @@ class UnitTestBulkRegistration(UnitTestCase):
 	def test_book_pages_stay_with_the_school_of_their_registration(self):
 		self.assertEqual(registrations("det", "e2", "pay", "other", "b2", "det", "e1", "pay", "b1", "b2")[0], [[1, 2, 3, 4, 5], [6, 7, 8, 9, 10]])
 		self.assertEqual(registrations("b1", "b2", "det", "pay", "b2", "det", "pay")[0], [[1, 2, 3, 4], [5, 6, 7]])
+		self.assertEqual(registrations("det", "pay", "b1", "b2", "bd", "other", "det", "pay")[0], [[1, 2, 3, 4, 5, 6], [7, 8]])
+
+	def test_the_school_details_of_a_book_order_are_not_a_registration_page(self):
+		reading = json.dumps({"reading": {"school_name": "TEST SCHOOL", "address": "LAKE ROAD"}})
+		self.assertIsNone(bulk_scan.registration_kind(frappe._dict(page_no=1, page_type="school_details", reading=reading)))
 		self.assertEqual(registrations("e1+e2", "pay+det", "b1+b2", "e1+e2", "pay+det", "b2")[0], [[1, 2, 3], [4, 5, 6]])
 
 	def test_books_of_a_school_that_did_not_register_are_a_form_of_their_own(self):

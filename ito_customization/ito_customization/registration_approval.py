@@ -1,8 +1,9 @@
 """Compare a scanned School Registration Form with ERP and, after a person approved it, update the school.
 
-Address, principal and teachers are saved with the functions of the school portal and the bulk import, so
+A school that ERP does not have is created when the form is scanned, with its address. Everything else waits
+for the approval. Address, principal and teachers are saved with the functions of the school portal and the bulk import, so
 that all three ways give the same records. The state of an existing school is never changed, because the
-school code follows the state. The registration invoice is a draft and no payment is ever booked here.
+school code follows the state. The invoices and the Sales Order are drafts and no payment is ever booked here.
 """
 
 import re
@@ -31,9 +32,12 @@ from ito_customization.ito_customization.manual_registration_invoice import (
 	_get_receivable_account,
 	_set_payment_fields,
 )
+from ito_customization.ito_customization.portal_billing import billing_access
 from ito_customization.ito_customization.registration_scan import DOCTYPE, is_gstin, is_running
-from ito_customization.ito_customization.school_lookup import name_likeness, school_codes
+from ito_customization.ito_customization.school_lookup import CODE_FIELDS, name_likeness, school_codes
 from ito_customization.ito_customization.school_student_list import get_fee_basis
+
+CODES_AHEAD = 100  # a new code further above the last one of its state is more likely read wrong
 
 # Detail of the school: field on the Customer or its Address, field of the form.
 CHANGES = {
@@ -280,8 +284,9 @@ def approve(scan: str, create_school: int = 0) -> dict:
 	check_before_approval(doc, cint(create_school))
 
 	new = not doc.customer
-	school = new_school(doc) if new else update_school(doc)
-	doc.customer = school.name
+	if new:
+		doc.customer = new_school(doc).name
+	school = update_school(doc)
 	notes = [_("School {0} was created").format(school.name)] if new else []
 	save_address(doc, school, new, notes)
 	save_teachers(doc, school.name, notes)
@@ -292,8 +297,9 @@ def approve(scan: str, create_school: int = 0) -> dict:
 		"study_material_order": order,
 		"customer": school.name, "customer_name": frappe.db.get_value("Customer", school.name, "customer_name"),
 		"status": "Approved", "approved_by": frappe.session.user, "approved_on": now_datetime(),
-		"approval_notes": "\n".join(notes) or None,
 	})
+	notes += draft_invoice(doc)
+	doc.db_set("approval_notes", "\n".join(notes) or None)
 	doc.add_comment("Info", _("approved this form"))
 	return {"customer": school.name, "notes": notes}
 
@@ -347,8 +353,49 @@ def check_before_approval(doc, create_school: int) -> None:
 		frappe.throw(_("{0}, class {1} stands in the table twice.").format(*double))
 
 
-def new_school(doc):
+def create_school_on_scan(doc, code: str | None, notes: list[str]) -> str | None:
+	"""The school of a form that ERP does not have yet. None, with a note, when it may be a school ERP does
+	have: a code with one digit read wrong would give a second record of the same school."""
+	if not frappe.has_permission("Customer", "create"):
+		return None
+	if problem := new_school_problem(doc, code):
+		notes.append(problem)
+		return None
+	school = new_school(doc, code)
+	save_address(doc, school, True, notes)
+	notes.append(_("New school {0} was created from this form. Compare its code, name and state with the form").format(school.name))
+	return school.name
+
+
+def new_school_problem(doc, code: str | None) -> str | None:
+	state = known_state(doc.form_state)
+	if not doc.form_school_name or not state:
+		return _("No school was created, the School Name or the State could not be read")
+	prefix = STATE_NAME_TO_CODE[state]
+	if code:
+		number = re.fullmatch(rf"{prefix}(\d{{4}})", code)
+		if not number:
+			return _("No school was created, the code {0} does not fit the state {1}").format(code, state)
+		if any(frappe.db.exists("Customer", {field: code}) for field in CODE_FIELDS):
+			return _("No school was created, more than one school has the code {0}").format(code)
+		used = [re.fullmatch(rf"{prefix}(\d{{4}})", name) for name in frappe.get_all("Customer", {"name": ["like", f"{prefix}%"]}, pluck="name")]
+		last = max((int(found.group(1)) for found in used if found), default=0)
+		if int(number.group(1)) > last + CODES_AHEAD:
+			return _("No school was created, the code {0} is far above the last one, {1}{2:04d}. It may be read wrong").format(code, prefix, last)
+	for row in frappe.get_all("Customer", {
+		"custom_customer_category": "School Customer", "custom_is_little_champ": 0, "custom_is_wof": 0,
+	}, ["name", "customer_name"], limit=0):
+		likeness = name_likeness(doc.form_school_name, row.customer_name)
+		# Schools of one group have like names, so with a code of its own only nearly the same name counts.
+		nearly = code and likeness > 0.85 and len(row.name) == len(code) and sum(a != b for a, b in zip(row.name, code, strict=True)) <= 2
+		if nearly or (not code and likeness > 0.7):
+			return _("No school was created, {0} {1} may be the same school. Choose it as School if it is").format(row.name, row.customer_name)
+	return None
+
+
+def new_school(doc, code: str | None = None):
 	school = frappe.new_doc("Customer")
+	school.custom_ito_school_code = code
 	school.update({
 		"customer_name": doc.form_school_name,
 		"customer_type": "School" if frappe.db.exists("Customer Type", "School") else "Company",
@@ -362,8 +409,7 @@ def new_school(doc):
 	})
 	if doc.form_gstin and is_gstin(doc.form_gstin):
 		set_gstin(school, doc.form_gstin)
-	set_registration(doc, school)
-	school.insert(ignore_permissions=True)  # the right to create a school was checked in check_before_approval
+	school.insert(ignore_permissions=True)  # the callers checked the right to create a school
 	return school
 
 
@@ -479,9 +525,11 @@ def save_book_order(doc, notes: list[str]) -> str:
 		"file_url": doc.scan_file, "attached_to_doctype": DOCTYPE, "attached_to_name": doc.name,
 	}) or {"file_url": doc.scan_file})
 	order = book_order_scan.create_order(doc.customer, doc.academic_year, file_doc, book_order_scan.load_units(doc.book_reading), doc.name)
-	saved = frappe.db.get_value("Study Material Order", order, ["total_copies", "scan_status"], as_dict=True)
+	saved = frappe.db.get_value("Study Material Order", order, ["total_copies", "scan_status", "sales_order", "sales_invoice"], as_dict=True)
 	notes.append(_("Study Material Order {0} was created with {1} copies").format(order, saved.total_copies) + (
 		", " + _("it has points to check") if saved.scan_status == "Needs Review" else ""))
+	if saved.sales_order:
+		notes.append(_("Draft Sales Order {0} and draft invoice {1} were created for the books").format(saved.sales_order, saved.sales_invoice))
 	return order
 
 
@@ -509,6 +557,32 @@ def create_invoice(scan: str) -> str:
 	frappe.has_permission("Sales Invoice", "create", throw=True)
 	if doc.status != "Approved":
 		frappe.throw(_("Approve the form first."))
+	return make_invoice(doc)
+
+
+def draft_invoice(doc) -> list[str]:
+	"""The draft invoice made with the approval. A problem with it never stops the approval: the button
+	Create Draft Invoice stays on the form."""
+	if not sum(cint(row.students) for row in doc.classes):
+		return []
+	frappe.db.savepoint("draft_invoice")
+	try:
+		company, item, _rate = fee_settings()
+		with billing_access(doc.customer, company, [item]):
+			notes = [_("Draft registration invoice {0} was created").format(make_invoice(doc))]
+		students, written = sum(cint(row.students) for row in doc.classes), cint(doc.written_registrations)
+		if written and written != students:
+			notes.append(_("The form says {0} registrations, {1} are saved. Compare the invoice with the form before it is submitted").format(written, students))
+		return notes
+	except Exception as exc:
+		frappe.db.rollback(save_point="draft_invoice")
+		frappe.clear_last_message()
+		if not isinstance(exc, frappe.ValidationError):
+			frappe.log_error(frappe.get_traceback(), "Registration Invoice")
+		return [_("No registration invoice was created: {0}").format(strip_html(str(exc)))]
+
+
+def make_invoice(doc) -> str:
 	if invoice := fee_invoice(doc.customer):
 		frappe.throw(_("The school already has a registration invoice: {0}.").format(invoice))
 	company, item, rate = fee_settings()

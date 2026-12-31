@@ -19,6 +19,7 @@ from frappe.utils import cint, flt, getdate, nowdate
 
 from ito_customization.ito_customization import book_form_reader, registration_form_reader
 from ito_customization.ito_customization.book_order_agent_setup import SYSTEM_PROMPT
+from ito_customization.ito_customization.book_order_billing import draft_billing
 from ito_customization.ito_customization.doctype.registered_students.student_import import (
 	detect_rotation,
 	ensure_db_connection,
@@ -115,6 +116,9 @@ def set_reviewed(order: str, reviewed: int = 1) -> None:
 	doc.check_permission("write")
 	if doc.scan_status:
 		doc.scan_status = "Reviewed" if cint(reviewed) else "Needs Review"
+		if cint(reviewed):  # the books may have been corrected
+			for note in draft_billing(doc):
+				frappe.msgprint(note)
 		doc.save()
 
 
@@ -554,6 +558,7 @@ def save_order(order: str, file_name: str, units: list[dict], warnings: list[str
 	doc.scan_file = frappe.db.get_value("File", file_name, "file_url")
 	doc.set_order_totals()
 	check_order(doc, merged["details"], notes)
+	notes += draft_billing(doc)
 	doc.review_notes = "\n".join(dict.fromkeys(notes))
 	doc.scan_status = "Needs Review" if notes else "Read"
 	doc.save(ignore_permissions=True)  # the permission of the user was checked when the scan was started

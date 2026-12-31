@@ -466,6 +466,10 @@ def save_scan(scan: str, file_name: str, units: list[dict], warnings: list[str],
 			_("The form has no school code. School {0} was taken from the file name, check that it is right").format(code) if doc.customer
 			else _("The form has no school code. The file name has {0}, but ERP has no such school").format(code)
 		)
+	if not doc.customer:
+		from ito_customization.ito_customization.registration_approval import create_school_on_scan
+
+		doc.customer = create_school_on_scan(doc, doc.form_school_code or code_in_name(file.file_name), notes)
 	if not doc.customer and (likely := suggest_school(doc.form_school_name)):
 		notes.append(_("No school was found by its code. {0} has a similar name, choose it as School if it is the same").format(likely))
 	if academic_year:
